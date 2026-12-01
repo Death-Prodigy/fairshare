@@ -343,6 +343,73 @@ async function sharedLedgerFlow() {
   assert.deepEqual((await afterDeletion.json()).expenses, []);
 }
 
+async function ledgerResumeFlow() {
+  const { page: alice } = await register('Alice', 390);
+  const { page: blaire } = await register('Blaire');
+  const url = await group(alice, 'Weekend trip');
+  await invite(alice, blaire, 'Weekend trip');
+
+  // Headless Chromium keeps tabs visible. Drive the visibility event on the loaded app.
+  const visibility = state => alice.evaluate(state => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: state });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+  const balance = alice.getByRole('region', { name: 'Your balance' });
+  const title = alice.getByLabel('Expense name');
+  const amount = alice.getByLabel('Total amount');
+  await alice.getByRole('button', { name: 'Add expense', exact: true }).click();
+  await title.fill('Unfinished breakfast');
+  await amount.fill('12.50');
+  await visibility('hidden');
+
+  await expense(blaire, {
+    title: 'Train tickets', total: '60', payer: { Blaire: '60' }, participant: { Alice: '', Blaire: '' }
+  });
+  await visible(blaire.getByText('Train tickets', { exact: true }));
+  await settle(blaire);
+  const suggestions = blaire.getByRole('list', { name: 'Suggested repayments' });
+  await visible(suggestions.getByText('Alice pays Blaire ₹30.00'));
+  await blaire.getByRole('button', { name: 'Record payment', exact: true }).click();
+  await disclose(blaire, 'Change details');
+  await blaire.getByLabel('Repayment amount').fill('10');
+  await blaire.getByRole('button', { name: 'Confirm payment' }).click();
+  await visible(suggestions.getByText('Alice pays Blaire ₹20.00'));
+
+  const ledgerPath = new URL(url).pathname.replace('/groups/', '/api/groups/');
+  const ledgerRequest = request => new URL(request.url()).pathname === ledgerPath;
+  const routePattern = '**' + ledgerPath + '?*';
+  const fail = route => route.abort('failed');
+  await alice.route(routePattern, fail);
+  const failed = alice.waitForEvent('requestfailed', { predicate: ledgerRequest, timeout: 8000 });
+  await visibility('visible');
+  await failed;
+  await visible(balance.getByText('All settled up'));
+  assert.equal(await title.inputValue(), 'Unfinished breakfast');
+  await amount.fill('13.50');
+  await alice.unroute(routePattern, fail);
+
+  await visibility('hidden');
+  await visibility('visible');
+  await visible(balance.getByText('₹20.00'));
+  assert.equal(alice.url(), url);
+  assert.equal(await title.inputValue(), 'Unfinished breakfast');
+  assert.equal(await amount.inputValue(), '13.50');
+  await fit(alice);
+  await alice.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await visible(alice.getByText('Train tickets', { exact: true }));
+  await settle(alice);
+  await visible(alice.getByText('Alice paid Blaire', { exact: true }));
+
+  await visibility('hidden');
+  await blaire.getByRole('button', { name: 'Delete repayment' }).click();
+  await blaire.getByRole('button', { name: 'Confirm deletion' }).click();
+  await visible(suggestions.getByText('Alice pays Blaire ₹30.00'));
+  await visibility('visible');
+  await visible(alice.getByText('Alice pays Blaire ₹30.00'));
+  assert.equal(alice.url(), url + '/settle');
+  assert.equal(await alice.getByText('Alice paid Blaire', { exact: true }).count(), 0);
+}
+
 async function expenseFlow() {
   const { page: owner } = await register('Alice');
   const { page: creator } = await register('Blaire');
@@ -1604,6 +1671,78 @@ async function rolesFlow() {
   assert.equal(await owner.getByRole('button', { name: 'Create invite link' }).count(), 0);
 }
 
+async function memberRemovalBalanceFlow() {
+  const { page: alice } = await register('Alice', 390);
+  const { page: blaire } = await register('Blaire');
+  const { page: casey } = await register('Casey');
+  const url = await group(alice, 'Weekend balances');
+  const path = url.replace('/groups/', '/api/groups/');
+  const ledger = async () => {
+    const response = await alice.request.get(path);
+    assert.equal(response.status(), 200);
+    return response.json();
+  };
+  await invite(alice, blaire, 'Weekend balances');
+  await invite(alice, casey, 'Weekend balances');
+
+  for (const [title, total, payer, participant, currency] of [
+    ['Train', '12.34', 'Alice', 'Blaire', 'INR'],
+    ['Taxi', '4.56', 'Blaire', 'Alice', 'USD'],
+    ['Lunch', '8', 'Alice', 'Casey', 'INR']
+  ]) {
+    await expense(alice, { title, total, payer: { [payer]: total }, participant: { [participant]: '' }, currency });
+    await visible(alice.getByText(title, { exact: true }));
+  }
+  await settle(alice);
+  await alice.getByRole('listitem').filter({ hasText: 'Casey pays Alice ₹8.00' })
+    .getByRole('button', { name: 'Record payment', exact: true }).click();
+  await alice.getByRole('button', { name: 'Confirm payment' }).click();
+  await visible(alice.getByText('Casey paid Alice', { exact: true }));
+  const before = await ledger();
+  const memberId = name => before.members.find(member => member.name === name).id;
+  assert.equal(before.ledgers.INR.balances[memberId('Casey')], 0);
+  assert.deepEqual(before.repayments.map(({ amount, currency }) => [amount, currency]), [[800, 'INR']]);
+
+  await backToGroup(alice);
+  await settings(alice);
+  const openRemoval = async name => {
+    await alice.getByRole('button', { name: 'Remove ' + name, exact: true }).click();
+    const dialog = alice.getByRole('dialog', { name: 'Remove ' + name });
+    await fit(alice);
+    return dialog;
+  };
+  for (const width of [390, 1280]) {
+    await alice.setViewportSize({ width, height: 900 });
+    const dialog = await openRemoval('Blaire');
+    await visible(dialog.getByText('Blaire owes ₹12.34 (INR).', { exact: true }));
+    await visible(dialog.getByText('Blaire is owed $4.56 (USD).', { exact: true }));
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await visible(alice.getByRole('button', { name: 'Remove Blaire', exact: true }));
+    const afterCancel = await ledger();
+    assert.deepEqual(afterCancel.members, before.members);
+    assert.deepEqual(afterCancel.ledgers, before.ledgers);
+  }
+
+  const settled = await openRemoval('Casey');
+  assert.equal(await settled.getByText(/Casey owes|Casey is owed|outstanding balance/i).count(), 0);
+  await settled.getByRole('button', { name: 'Confirm removal' }).click();
+  await visible(alice.getByText('Casey removed.'));
+  const unsettled = await openRemoval('Blaire');
+  await unsettled.getByRole('button', { name: 'Confirm removal' }).click();
+  await visible(alice.getByText('Blaire removed.'));
+
+  const lastAdmin = await openRemoval('Alice');
+  await lastAdmin.getByRole('button', { name: 'Confirm removal' }).click();
+  await visible(lastAdmin.getByRole('alert').filter({ hasText: 'Make another member an admin first.' }));
+  await lastAdmin.getByRole('button', { name: 'Cancel' }).click();
+  const after = await ledger();
+  assert.deepEqual(after.members.filter(member => member.active).map(member => member.name), ['Alice']);
+  assert.deepEqual(after.ledgers, before.ledgers);
+  assert.deepEqual(after.expenses, before.expenses);
+  assert.deepEqual(after.repayments, before.repayments);
+}
+
 async function upiHandoffFlow() {
   const { default: jsQR } = await import('jsqr');
   const { PNG } = await import('pngjs');
@@ -2696,6 +2835,7 @@ try {
     app: appFlow,
     'accounts-groups': accountFlow,
     'shared-ledger': sharedLedgerFlow,
+    'ledger-resume': ledgerResumeFlow,
     expense: expenseFlow,
     'expense-feedback': expenseFeedbackFlow,
     'expense-draft-retry': expenseDraftRetryFlow,
@@ -2711,6 +2851,7 @@ try {
     "phone-payment": upiHandoffFlow,
     debt: () => settlementFlow(true),
     roles: rolesFlow,
+    'member-removal-balance': memberRemovalBalanceFlow,
     collaboration: collaborationFlow,
     receipt: receiptFlow,
     'receipt-benchmark': receiptBenchmarkFlow,

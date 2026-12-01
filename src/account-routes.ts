@@ -1,5 +1,5 @@
 import type { Router } from 'express';
-import type pg from 'pg';
+import type { Database } from './database.js';
 import { z } from 'zod';
 import { hashPassword, signedInAccount, signIn, signOut, verifyPassword } from './auth.js';
 import { phoneNumber } from './phone.js';
@@ -14,14 +14,14 @@ const account = z.object({
 const registration = account.extend({ name: label, password: z.string().min(8).max(256) });
 const upiAddress = z.string().refine(upiId);
 
-function parsePhone(value: unknown) {
+export function parsePhone(value: unknown) {
   if (value === undefined || value === '') return null;
   const result = phoneNumber.safeParse(value);
   if (!result.success) throw new RequestError(400, result.error.issues[0].message);
   return result.data;
 }
 
-export function registerAccountRoutes(router: Router, db: pg.Pool) {
+export function registerPasswordRoutes(router: Router, db: Database) {
   router.post('/register', async (req, res) => {
     const { email, name, password } = parse(registration, req.body);
     const receiver = upiAddress.safeParse(req.body.upiId);
@@ -44,6 +44,9 @@ export function registerAccountRoutes(router: Router, db: pg.Pool) {
     res.json({ id: user.id, name: user.name, email: user.email });
   });
 
+}
+
+export function registerAccountRoutes(router: Router, db: Database) {
   router.post('/logout', async (req, res) => {
     await signOut(db, req, res);
     res.json({ status: 'ok' });

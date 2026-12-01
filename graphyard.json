@@ -28,6 +28,7 @@
       "fairshare-app": "fairshare",
       "fairshare-accounts-groups": "fairshare",
       "fairshare-shared-ledger": "fairshare",
+      "fairshare-ledger-resume": "fairshare",
       "fairshare-expense": "fairshare",
       "fairshare-advanced-split-renderer": "fairshare",
       "fairshare-expense-context": "fairshare",
@@ -44,6 +45,7 @@
       "fairshare-mobile-redesign": "fairshare",
       "fairshare-sleek-ui": "fairshare",
       "fairshare-roles": "fairshare",
+      "fairshare-member-removal-balance": "fairshare",
       "fairshare-debt-module": "fairshare",
       "fairshare-debt-simplification": "fairshare",
       "fairshare-collaboration": "fairshare",
@@ -59,7 +61,8 @@
       "full-suite-pinned": "fairshare",
       "fairshare-receipt-benchmark": "fairshare",
       "fairshare-receipt-correction-tally": "fairshare",
-      "fairshare-sharing": "fairshare"
+      "fairshare-sharing": "fairshare",
+      "fairshare-sites-parity": "fairshare"
     }
   },
   "e2e": {

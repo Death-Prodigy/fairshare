@@ -1,7 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
-import type pg from 'pg';
+import type { Database } from './database.js';
 
 const derive = promisify(scrypt);
 const sessionName = 'fairshare_session';
@@ -28,7 +28,7 @@ function session(req: Request) {
 
 const cookieOptions = { httpOnly: true, path: '/', sameSite: 'lax' as const };
 
-export async function signIn(db: pg.Pool, req: Request, res: Response, id: string) {
+export async function signIn(db: Database, req: Request, res: Response, id: string) {
   const token = newToken();
   await db.query('INSERT INTO sessions (digest, account_id, expires_at) VALUES ($1, $2, $3)', [
     digest(token), id, new Date(Date.now() + sessionLife)
@@ -36,13 +36,13 @@ export async function signIn(db: pg.Pool, req: Request, res: Response, id: strin
   res.cookie(sessionName, token, { ...cookieOptions, maxAge: sessionLife, secure: req.secure });
 }
 
-export async function signOut(db: pg.Pool, req: Request, res: Response) {
+export async function signOut(db: Database, req: Request, res: Response) {
   const token = session(req);
   if (token) await db.query('DELETE FROM sessions WHERE digest = $1', [digest(token)]);
   res.clearCookie(sessionName, { ...cookieOptions, secure: req.secure });
 }
 
-export async function signedInAccount(db: pg.Pool, req: Request) {
+export async function signedInAccount(db: Database, req: Request) {
   const token = session(req);
   if (!token) return null;
   return (await db.query<{ id: string; name: string; email: string }>(

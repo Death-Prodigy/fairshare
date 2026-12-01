@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Router, type Request, type Response, type ErrorRequestHandler } from 'express';
-import type pg from 'pg';
+import { write, type Database, type Query } from './database.js';
 import { z } from 'zod';
-import { registerAccountRoutes } from './account-routes.js';
-import { transaction } from './db.js';
+import { registerAccountRoutes, registerPasswordRoutes } from './account-routes.js';
+import { transaction } from './database.js';
 import { expenseProjection, registerExpenseRoutes } from './expense-routes.js';
-import { readReceipt } from './receipt.js';
 import { csvDraft, csvRows } from './report.js';
 import { registerReportRoutes } from './report-routes.js';
 import { registerSettlementRoutes, repaymentProjection } from './settlement-routes.js';
@@ -13,18 +12,24 @@ import { convertAmount, convertExpense, currencyLedgers, ratePattern, supportedC
 import { RequestError } from './request-error.js';
 import { registerMembershipRoutes } from './membership-routes.js';
 import { currency, date, id, label, parse } from './request-validation.js';
+import { runSitesSchedule } from './sites-recurring.js';
 
 const rate = z.string().trim().regex(ratePattern).refine(value => /[1-9]/.test(value));
 const groupProjection = 'g.id, g.name, g.currency, g.default_split AS "defaultSplit", m.role';
 
-export function api(db: pg.Pool) {
+export type ReceiptStore = {
+  upload(group: string, creator: string, mime: string, bytes: Buffer): Promise<{ id: string; fields: unknown }>;
+  read(group: string, receipt: string, viewer: string): Promise<{ mime: string; image: Buffer } | null>;
+};
+
+export function api(db: Database, receipts: ReceiptStore, signIn = registerPasswordRoutes, rateUrl?: string) {
   const router = Router();
 
   // Browser writes use same-origin JSON. A form or a cross-origin fetch cannot impersonate a session.
   router.use((req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') return next();
     const origin = req.get('origin');
-    if (origin && origin !== req.protocol + '://' + req.get('host')) {
+    if ((origin || db.dialect === 'sqlite') && origin !== req.protocol + '://' + req.get('host')) {
       return res.status(403).json({ error: 'Open Fairshare directly and try again.' });
     }
     if (req.method !== 'DELETE' && !req.is('application/json')) {
@@ -33,6 +38,7 @@ export function api(db: pg.Pool) {
     next();
   });
 
+  signIn(router, db);
   registerAccountRoutes(router, db);
 
   router.get('/groups', async (_req, res) => {
@@ -46,8 +52,11 @@ export function api(db: pg.Pool) {
   router.post('/groups', async (req, res) => {
     const { name } = parse(z.object({ name: label }), req.body);
     const group = await transaction(db, async client => {
-      const { rows: [group] } = await client.query('INSERT INTO groups (name) VALUES ($1) RETURNING id, name, currency', [name]);
-      await client.query("INSERT INTO memberships (group_id, account_id, role) VALUES ($1, $2, 'admin')", [
+      const key = randomUUID();
+      const group = await write(client,
+        'INSERT INTO groups (name, id) VALUES ($1, $2) RETURNING id, name, currency', [name, key],
+        () => ({ id: key, name, currency: 'INR' }));
+      await write(client, "INSERT INTO memberships (group_id, account_id, role) VALUES ($1, $2, 'admin')", [
         group.id, res.locals.user.id
       ]);
       return group;
@@ -166,7 +175,7 @@ export function api(db: pg.Pool) {
         if (!expense) throw new RequestError(404, 'Choose an expense from this group.');
         value = JSON.stringify(expense);
       }
-      await client.query('UPDATE groups SET default_split = $2 WHERE id = $1', [groupId, value]);
+      await write(client, 'UPDATE groups SET default_split = $2 WHERE id = $1', [groupId, value]);
     });
   });
 
@@ -174,11 +183,11 @@ export function api(db: pg.Pool) {
     if (res.locals.group.role !== 'admin') throw new RequestError(403, 'Ask a group admin to make this change.');
   }
 
-  async function lockGroup(client: pg.PoolClient, groupId: string) {
+  async function lockGroup(client: Query, groupId: string) {
     await client.query('SELECT id FROM groups WHERE id = $1 FOR UPDATE', [groupId]);
   }
 
-  async function lockAdmin(client: pg.PoolClient, res: Response) {
+  async function lockAdmin(client: Query, res: Response) {
     const groupId = res.locals.group.id;
     await lockGroup(client, groupId);
     const { rows: [admin] } = await client.query(
@@ -189,7 +198,7 @@ export function api(db: pg.Pool) {
     return groupId;
   }
 
-  async function manageGroup(res: Response, change: (client: pg.PoolClient, groupId: string) => Promise<void>) {
+  async function manageGroup(res: Response, change: (client: Query, groupId: string) => Promise<void>) {
     requireAdmin(res);
     await transaction(db, async client => change(client, await lockAdmin(client, res)));
     res.json({ status: 'ok' });
@@ -198,7 +207,7 @@ export function api(db: pg.Pool) {
   router.patch('/groups/:group', async (req, res) => {
     const settings = parse(z.object({ name: label, currency: currency.optional() }), req.body);
     await manageGroup(res, async (client, groupId) => {
-      await client.query('UPDATE groups SET name = $2, currency = COALESCE($3, currency) WHERE id = $1',
+      await write(client, 'UPDATE groups SET name = $2, currency = COALESCE($3, currency) WHERE id = $1',
         [groupId, settings.name, settings.currency]);
     });
   });
@@ -211,27 +220,16 @@ export function api(db: pg.Pool) {
       image: z.string().max(7_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/)
     }), req.body);
     const bytes = Buffer.from(image, 'base64');
+    if (bytes.length > 5_000_000) throw new RequestError(413, 'Choose a PNG or JPEG up to 5 MB.');
     const signature = mime === 'image/png' ? '89504e470d0a1a0a' : 'ffd8ff';
     if (!bytes.toString('hex', 0, signature.length / 2).startsWith(signature)) {
       throw new RequestError(400, 'Choose a PNG or JPEG receipt.');
     }
-    const fields = await readReceipt(bytes).catch(error => {
-      console.error('Receipt scan:', error.message);
-      return null;
-    });
-    const { rows: [receipt] } = await db.query(
-      'INSERT INTO receipts (group_id, creator_id, mime, image) VALUES ($1, $2, $3, $4) RETURNING id',
-      [res.locals.group.id, res.locals.user.id, mime, bytes]
-    );
-    res.status(201).json({ id: receipt.id, fields });
+    res.status(201).json(await receipts.upload(res.locals.group.id, res.locals.user.id, mime, bytes));
   });
 
   router.get('/groups/:group/receipts/:receipt', async (req, res) => {
-    const { rows: [receipt] } = await db.query(
-      `SELECT r.mime, r.image FROM receipts r WHERE r.group_id = $1 AND r.id = $2 AND
-        (r.creator_id = $3 OR EXISTS (SELECT 1 FROM expenses e WHERE e.receipt_id = r.id AND e.deleted_at IS NULL))`,
-      [res.locals.group.id, parse(id, req.params.receipt), res.locals.user.id]
-    );
+    const receipt = await receipts.read(res.locals.group.id, parse(id, req.params.receipt), res.locals.user.id);
     if (!receipt) throw new RequestError(404, 'Open the receipt from its expense.');
     res.type(receipt.mime).send(receipt.image);
   });
@@ -244,15 +242,17 @@ export function api(db: pg.Pool) {
     await requireMembers(groupId, mentions);
     const targets = [...new Set(mentions)].filter(account => account !== user);
     const comment = await transaction(db, async client => {
-      const { rows: [record] } = await client.query(
-        `INSERT INTO comments (expense_id, creator_id, text, mentions)
-         SELECT id, $3, $4, $5 FROM expenses WHERE group_id = $1 AND id = $2 AND deleted_at IS NULL
-         RETURNING id, creator_id AS "creatorId", text, mentions`, [groupId, entry, user, text, targets]
-      );
-      if (!record) throw new RequestError(404, 'Refresh the group to see its current expenses.');
-      await client.query(
-        'INSERT INTO notifications (account_id, comment_id) SELECT unnest($1::uuid[]), $2', [targets, record.id]
-      );
+      const { rows: [expense] } = await client.query(
+        'SELECT id FROM expenses WHERE group_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE', [groupId, entry]);
+      if (!expense) throw new RequestError(404, 'Refresh the group to see its current expenses.');
+      const key = randomUUID();
+      const record = await write(client,
+        'INSERT INTO comments (id, expense_id, creator_id, text, mentions) VALUES ($1, $2, $3, $4, $5) RETURNING id, creator_id AS "creatorId", text, mentions',
+        [key, entry, user, text, client.dialect === 'sqlite' ? JSON.stringify(targets) : targets],
+        () => ({ id: key, creatorId: user, text, mentions: targets }));
+      await write(client, client.dialect === 'sqlite'
+        ? 'INSERT INTO notifications (account_id, comment_id) SELECT value, $2 FROM json_each($1)'
+        : 'INSERT INTO notifications (account_id, comment_id) SELECT unnest($1::uuid[]), $2', [targets, record.id]);
       return record;
     });
     res.status(201).json(comment);
@@ -281,7 +281,7 @@ export function api(db: pg.Pool) {
 
   router.get('/groups/:group/rates', async (req, res) => {
     const { from, to } = parse(currencyPair, req.query);
-    const provider = process.env.FAIRSHARE_RATE_URL;
+    const provider = rateUrl;
     const unavailable = () => new RequestError(503, 'Live rates are unavailable. Enter a rate from your source.');
     if (!provider) throw unavailable();
     try {
@@ -319,19 +319,19 @@ export function api(db: pg.Pool) {
       } catch (error) {
         throw new RequestError(400, (error as Error).message);
       }
-      const { rows: [record] } = await client.query(
-        `INSERT INTO currency_conversions (group_id, creator_id, from_currency, to_currency, rate, source, date)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-        [groupId, res.locals.user.id, choice.from, choice.to, choice.rate, choice.source, choice.date]
-      );
-      await client.query('UPDATE expenses SET conversion_id = $1 WHERE id = ANY($2::uuid[])', [record.id, expenses.map(entry => entry.id)]);
-      await client.query('UPDATE repayments SET conversion_id = $1 WHERE id = ANY($2::uuid[])', [record.id, payments.map(entry => entry.id)]);
+      const key = randomUUID();
+      const record = await write(client,
+        `INSERT INTO currency_conversions (group_id, creator_id, from_currency, to_currency, rate, source, date, id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        [groupId, res.locals.user.id, choice.from, choice.to, choice.rate, choice.source, choice.date, key], () => ({ id: key }));
+      await write(client, 'UPDATE expenses SET conversion_id = $1 WHERE id = ANY($2::uuid[])', [record.id, expenses.map(entry => entry.id)]);
+      await write(client, 'UPDATE repayments SET conversion_id = $1 WHERE id = ANY($2::uuid[])', [record.id, payments.map(entry => entry.id)]);
       return record;
     });
     res.status(201).json(conversion);
   });
 
-  async function requireMembers(groupId: string, users: string[], historical: string[] = [], client: pg.Pool | pg.PoolClient = db, includeDeparted = false) {
+  async function requireMembers(groupId: string, users: string[], historical: string[] = [], client: Query = db, includeDeparted = false) {
     const distinct = [...new Set(users)].filter(user => !historical.includes(user));
     const { rowCount } = await client.query(
       'SELECT account_id FROM memberships WHERE group_id = $1 AND account_id = ANY($2::uuid[]) AND (active OR $3)',
@@ -340,26 +340,27 @@ export function api(db: pg.Pool) {
     if (rowCount !== distinct.length) throw new RequestError(400, 'Choose people who are in this group.');
   }
 
-  async function retryWrite<T>(req: Request, res: Response, work: (client: pg.PoolClient) => Promise<T>) {
+  async function retryWrite<T>(req: Request, res: Response, work: (client: Query) => Promise<T>) {
     const header = req.get('idempotency-key');
     return transaction(db, async client => {
       if (!header) return work(client);
       const user = res.locals.user.id;
       const key = parse(id, header);
       const fingerprint = createHash('sha256').update(JSON.stringify([req.method, req.path, req.body])).digest('hex');
-      const claim = await client.query(
-        'INSERT INTO write_requests (account_id, request_key, fingerprint) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING',
-        [user, key, fingerprint]
-      );
-      if (!claim.rowCount) {
-        const { rows: [previous] } = await client.query(
-          'SELECT fingerprint, response FROM write_requests WHERE account_id = $1 AND request_key = $2', [user, key]
-        );
+      const claim = 'INSERT INTO write_requests (account_id, request_key, fingerprint) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING';
+      const fields = [user, key, fingerprint];
+      const findPrevious = async () => (await client.query(
+        'SELECT fingerprint, response FROM write_requests WHERE account_id = $1 AND request_key = $2', [user, key]
+      )).rows[0];
+      const previous = client.stage ? await findPrevious()
+        : (await client.query(claim, fields)).rowCount ? undefined : await findPrevious();
+      if (previous) {
         if (previous.fingerprint !== fingerprint) throw new RequestError(409, 'Start a new entry to save different values.');
         return previous.response as T;
       }
+      if (client.stage) await write(client, claim, fields);
       const result = await work(client);
-      await client.query(
+      await write(client,
         'UPDATE write_requests SET response = $3 WHERE account_id = $1 AND request_key = $2',
         [user, key, JSON.stringify(result)]
       );
@@ -371,7 +372,7 @@ export function api(db: pg.Pool) {
     requireMembers, lockGroup, retryWrite, ownedEntry
   });
 
-  async function previewImport(query: pg.Pool | pg.PoolClient, group: { id: string }, user: string, csv: string) {
+  async function previewImport(query: Query, group: { id: string }, user: string, csv: string) {
     let source: ReturnType<typeof csvRows>;
     const errors: { row: number; message: string }[] = [];
     const drafts: ReturnType<typeof csvDraft>[] = [];
@@ -387,17 +388,18 @@ export function api(db: pg.Pool) {
       'SELECT m.account_id AS id, a.name, m.active FROM memberships m JOIN accounts a ON a.id = m.account_id WHERE m.group_id = $1',
       [group.id]
     );
+    const active = new Set<string>(people.filter(person => person.active).map(person => person.id));
     for (const [index, row] of source.entries()) {
       try {
         const draft = csvDraft(row, people, supportedCurrencies);
-        await validateExpenseDraft(draft, group.id, user, query);
+        await validateExpenseDraft(draft, group.id, user, query, active);
         drafts.push(draft);
       } catch (error) {
         if (!(error instanceof RequestError) && 'code' in (error as object)) throw error;
         errors.push({ row: index + 2, message: (error as Error).message });
       }
     }
-    return { drafts, errors };
+    return { drafts, errors, active };
   }
 
   const importData = z.object({ csv: z.string().min(1).max(1_000_000) });
@@ -413,9 +415,9 @@ export function api(db: pg.Pool) {
     const group = res.locals.group;
     const user = res.locals.user.id;
     const result = await retryWrite(req, res, async client => {
-      const { drafts, errors } = await previewImport(client, group, user, csv);
+      const { drafts, errors, active } = await previewImport(client, group, user, csv);
       if (errors.length) throw new RequestError(400, 'Fix the CSV rows shown in the preview.');
-      for (const draft of drafts) await writeExpense(client, group, user, draft);
+      for (const draft of drafts) await writeExpense(client, group, user, draft, active);
       return { added: drafts.length };
     });
     res.status(201).json(result);
@@ -428,11 +430,16 @@ export function api(db: pg.Pool) {
     const count = await transaction(db, async client => {
       await lockGroup(client, res.locals.group.id);
       const { rows: schedules } = await client.query(
-        `SELECT r.expense_id FROM recurring_expenses r JOIN expenses e ON e.id = r.expense_id
+        `SELECT r.expense_id, r.next_occurrence, r.cadence, r.anchor FROM recurring_expenses r JOIN expenses e ON e.id = r.expense_id
          WHERE e.group_id = $1 AND e.deleted_at IS NULL ORDER BY r.expense_id FOR UPDATE OF e`, [res.locals.group.id]
       );
       let count = 0;
-      for (const { expense_id: expenseId } of schedules) {
+      for (const schedule of schedules) {
+        const expenseId = schedule.expense_id;
+        if (client.dialect === 'sqlite') {
+          count += await runSitesSchedule(client, expenseId, through, schedule);
+          continue;
+        }
         const { rows: [result] } = await client.query(
           `WITH dates AS (
              SELECT occurrence, (r.anchor + occurrence * CASE r.cadence

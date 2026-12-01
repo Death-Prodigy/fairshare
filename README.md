@@ -149,3 +149,7 @@ Restore into an empty data directory using the same Fairshare version. This vers
 
 The [receipt correction benchmark](e2e/fixtures/receipts/README.md) contains
 anonymized fixtures, verified labels and a scoring protocol for receipt extraction.
+
+### ChatGPT Sites
+
+The Worker build, isolated parity checks, and personal publication and data migration instructions are in [Fairshare on ChatGPT Sites](docs/sites.md).

@@ -7,15 +7,17 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "build": "tsc && node scripts/build-stamp.mjs",
+    "build": "npm run build:local && node scripts/build-sites.mjs",
     "typecheck": "tsc --noEmit",
-    "start": "if [ -n \"$FAIRSHARE_DATABASE_URL\" ]; then exec node dist/server.js; fi; npm run build && exec node dist/local.js",
+    "start": "if [ -n \"$FAIRSHARE_DATABASE_URL\" ]; then exec node dist/server.js; fi; npm run build:local && exec node dist/local.js",
     "start:local": "node dist/local.js",
     "migrate": "node dist/db.js",
     "pretest": "npm run build",
     "test": "node --test --test-reporter=tap tests/*.test.ts",
     "test:affected": "node --test",
-    "share": "exec node scripts/share.mjs"
+    "share": "exec node scripts/share.mjs",
+    "build:local": "tsc && node scripts/build-stamp.mjs",
+    "build:sites": "node scripts/build-stamp.mjs && node scripts/build-sites.mjs"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "^1.0.0",
@@ -23,6 +25,7 @@
     "csv-stringify": "^6.9.0",
     "embedded-postgres": "^17.12.0-beta.19",
     "express": "^5.3.0",
+    "jose": "^6.2.19",
     "libphonenumber-js": "1.13.17",
     "pg": "^8.23.1",
     "qrcode": "1.5.4",
@@ -34,7 +37,9 @@
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "@types/qrcode": "1.5.6",
+    "esbuild": "^0.28.2",
     "jsqr": "1.4.0",
+    "miniflare": "^4.20260730.0",
     "playwright": "1.63.0",
     "pngjs": "7.0.0",
     "typescript": "^7.0.2"

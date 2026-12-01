@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-member-removal-balance",
+  "title": "Warn about unsettled balances before removing a member",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs member-removal-balance",
+      "timeoutSeconds": 90
+    }
+  ]
+}

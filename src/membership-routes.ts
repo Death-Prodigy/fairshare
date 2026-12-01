@@ -1,8 +1,8 @@
 import type { Request, Response, Router } from 'express';
-import type pg from 'pg';
+import { write, type Database, type Query } from './database.js';
 import { z } from 'zod';
 import { digest, newToken } from './auth.js';
-import { transaction } from './db.js';
+import { transaction } from './database.js';
 import { RequestError } from './request-error.js';
 import { id, parse } from './request-validation.js';
 
@@ -10,11 +10,11 @@ const inviteToken = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
 
 type GroupAdmin = {
   requireAdmin: (res: Response) => void;
-  lockAdmin: (client: pg.PoolClient, res: Response) => Promise<string>;
-  manageGroup: (res: Response, change: (client: pg.PoolClient, groupId: string) => Promise<void>) => Promise<void>;
+  lockAdmin: (client: Query, res: Response) => Promise<string>;
+  manageGroup: (res: Response, change: (client: Query, groupId: string) => Promise<void>) => Promise<void>;
 };
 
-export function registerMembershipRoutes(router: Router, db: pg.Pool, {
+export function registerMembershipRoutes(router: Router, db: Database, {
   requireAdmin, lockAdmin, manageGroup
 }: GroupAdmin) {
   router.post('/join', async (req, res) => {
@@ -30,7 +30,7 @@ export function registerMembershipRoutes(router: Router, db: pg.Pool, {
         'SELECT digest FROM invites WHERE digest = $1 AND expires_at > now()', [key]
       );
       if (!invite) throw new RequestError(404, 'Ask a group admin for a new invite link.');
-      await client.query(
+      await write(client,
         `INSERT INTO memberships (group_id, account_id, role) VALUES ($1, $2, 'member')
          ON CONFLICT (group_id, account_id) DO UPDATE SET active = true, role = 'member' WHERE NOT memberships.active`,
         [group.id, res.locals.user.id]
@@ -54,14 +54,18 @@ export function registerMembershipRoutes(router: Router, db: pg.Pool, {
         );
         if (!rowCount) throw new RequestError(409, 'Make another member an admin first.');
       }
-      await client.query(
+      await write(client,
         'UPDATE memberships SET active = $3, role = $4 WHERE group_id = $1 AND account_id = $2',
         [groupId, member, Boolean(role), role ?? 'member']
       );
       if (!role) {
-        await client.query('DELETE FROM invites WHERE group_id = $1', [groupId]);
-        await client.query(
-          `DELETE FROM recurring_expenses r USING expenses e
+        await write(client, 'DELETE FROM invites WHERE group_id = $1', [groupId]);
+        await write(client, client.dialect === 'sqlite'
+          ? `DELETE FROM recurring_expenses WHERE expense_id IN (
+               SELECT e.id FROM expenses e WHERE e.group_id = $1 AND (e.creator_id = $2
+                 OR EXISTS (SELECT 1 FROM json_each(e.payers) WHERE json_extract(value, '$.user') = $2)
+                 OR EXISTS (SELECT 1 FROM json_each(e.allocations) WHERE json_extract(value, '$.user') = $2)))`
+          : `DELETE FROM recurring_expenses r USING expenses e
            WHERE r.expense_id = e.id AND e.group_id = $1 AND (e.creator_id = $2
              OR e.payers @> jsonb_build_array(jsonb_build_object('user', $2::uuid))
              OR e.allocations @> jsonb_build_array(jsonb_build_object('user', $2::uuid)))`,
@@ -85,7 +89,7 @@ export function registerMembershipRoutes(router: Router, db: pg.Pool, {
     const token = newToken();
     await transaction(db, async client => {
       const groupId = await lockAdmin(client, res);
-      await client.query("INSERT INTO invites (digest, group_id, expires_at) VALUES ($1, $2, now() + interval '7 days')", [
+      await write(client, "INSERT INTO invites (digest, group_id, expires_at) VALUES ($1, $2, now() + interval '7 days')", [
         digest(token), groupId
       ]);
     });
@@ -94,7 +98,7 @@ export function registerMembershipRoutes(router: Router, db: pg.Pool, {
 
   router.delete('/groups/:group/invites', async (_req, res) => {
     await manageGroup(res, async (client, groupId) => {
-      await client.query('DELETE FROM invites WHERE group_id = $1', [groupId]);
+      await write(client, 'DELETE FROM invites WHERE group_id = $1', [groupId]);
     });
   });
 }

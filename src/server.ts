@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { connect, migrate } from './db.js';
 import { api, handleError } from './api.js';
+import { receiptStore } from './receipt-store.js';
+import { readReceipt } from './receipt.js';
 
 export async function start(databaseUrl?: string) {
   const db = connect(databaseUrl);
@@ -35,7 +37,7 @@ export async function start(databaseUrl?: string) {
     app.use('/api', (_req, res, next) => {
       res.set('Cache-Control', 'no-store');
       next();
-    }, express.json(), api(db));
+    }, express.json(), api(db, receiptStore(db, readReceipt), undefined, process.env.FAIRSHARE_RATE_URL));
     const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
     app.use(express.static(publicDir, { index: false }));
     const clientDir = fileURLToPath(new URL('./', import.meta.url));
@@ -48,6 +50,7 @@ export async function start(databaseUrl?: string) {
     }
     app.get('/expense-client.js', (_req, res) => res.sendFile('expense-client.js', { root: clientDir }));
     app.get('/expense-view.js', (_req, res) => res.sendFile('expense-view.js', { root: clientDir }));
+    app.get('/receipt-fields.js', (_req, res) => res.sendFile('receipt-fields.js', { root: clientDir }));
     app.get('/expense-split-view.js', (_req, res) => res.sendFile('expense-split-view.js', { root: clientDir }));
     app.get('/expense-icons.js', (_req, res) => res.sendFile('expense-icons.js', { root: clientDir }));
     app.get('/receipt-client.js', (_req, res) => res.sendFile('receipt-client.js', { root: clientDir }));

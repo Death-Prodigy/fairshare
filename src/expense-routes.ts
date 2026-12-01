@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
-import type pg from 'pg';
+import { write, type Database, type Query } from './database.js';
 import { z } from 'zod';
 import { expensePayers } from './expense-payers.js';
 import { validateExpenseSplit } from './expense-split.js';
@@ -8,9 +9,9 @@ import { RequestError } from './request-error.js';
 import { amount, currency, date, id, label, parse, positive } from './request-validation.js';
 
 type ExpenseRouteDependencies = {
-  requireMembers: (groupId: string, users: string[], historical: string[], client: pg.Pool | pg.PoolClient) => Promise<void>;
-  lockGroup: (client: pg.PoolClient, groupId: string) => Promise<void>;
-  retryWrite: <T>(req: Request, res: Response, work: (client: pg.PoolClient) => Promise<T>) => Promise<T>;
+  requireMembers: (groupId: string, users: string[], historical: string[], client: Query) => Promise<void>;
+  lockGroup: (client: Query, groupId: string) => Promise<void>;
+  retryWrite: <T>(req: Request, res: Response, work: (client: Query) => Promise<T>) => Promise<T>;
   ownedEntry: (table: 'expenses', value: string, res: Response, noun: string) => Promise<string>;
 };
 
@@ -28,13 +29,18 @@ const expenseSchema = z.object({
 export const expenseProjection = `id, creator_id AS "creatorId", title, category, date::text, total, mode, revision, currency, conversion_id AS "conversionId",
   payers, participants, allocations, items, tax, tip, discount, receipt_id AS "receiptId"`;
 
-export function registerExpenseRoutes(router: Router, db: pg.Pool, {
+export function registerExpenseRoutes(router: Router, db: Database, {
   requireMembers, lockGroup, retryWrite, ownedEntry
 }: ExpenseRouteDependencies) {
-  async function validateExpense(draft: z.infer<typeof expenseSchema>, groupId: string, user: string, previous: string[], previousReceipt: string | undefined, client: pg.Pool | pg.PoolClient) {
+  async function validateExpense(draft: z.infer<typeof expenseSchema>, groupId: string, user: string, previous: string[], previousReceipt: string | undefined, client: Query, active?: Set<string>) {
     const allocations = validateExpenseSplit(draft);
 
-    await requireMembers(groupId, [...draft.payers, ...allocations].map(entry => entry.user), previous, client);
+    const participants = [...draft.payers, ...allocations].map(entry => entry.user);
+    if (active) {
+      if (participants.some(id => !active.has(id))) throw new RequestError(400, 'Choose people who are in this group.');
+    } else {
+      await requireMembers(groupId, participants, previous, client);
+    }
     if (draft.receiptId && draft.receiptId !== previousReceipt) {
       const { rowCount } = await client.query(
         'SELECT id FROM receipts WHERE group_id = $1 AND id = $2 AND creator_id = $3', [groupId, draft.receiptId, user]
@@ -42,10 +48,17 @@ export function registerExpenseRoutes(router: Router, db: pg.Pool, {
       if (!rowCount) throw new RequestError(400, 'Upload a receipt for this group.');
     }
     return [draft.title, draft.date, draft.total, draft.mode, JSON.stringify(draft.payers),
-      JSON.stringify(draft.participants), JSON.stringify(allocations), JSON.stringify(draft.items), draft.tax, draft.tip, draft.discount, draft.receiptId, draft.category];
+      JSON.stringify(draft.participants), JSON.stringify(allocations), JSON.stringify(draft.items), draft.tax, draft.tip, draft.discount, draft.receiptId, draft.category] as const;
   }
 
-  async function writeExpense(client: pg.PoolClient, group: { id: string; currency: string }, user: string, body: unknown) {
+  function expenseResult(id: string, creatorId: string, values: Awaited<ReturnType<typeof validateExpense>>,
+    revision: number, currency: string, conversionId: string | null) {
+    const [title, date, total, mode, payers, participants, allocations, items, tax, tip, discount, receiptId, category] = values;
+    return { id, creatorId, title, date, total, mode, revision, currency, conversionId, tax, tip, discount, receiptId, category,
+      payers: JSON.parse(payers), participants: JSON.parse(participants), allocations: JSON.parse(allocations), items: JSON.parse(items) };
+  }
+
+  async function writeExpense(client: Query, group: { id: string; currency: string }, user: string, body: unknown, active?: Set<string>) {
     const draft = parse(expenseSchema, body);
     const { repeat, currency } = draft;
     try {
@@ -54,14 +67,17 @@ export function registerExpenseRoutes(router: Router, db: pg.Pool, {
       throw new RequestError(400, (error as Error).message);
     }
     if (repeat) await lockGroup(client, group.id);
-    const values = await validateExpense(draft, group.id, user, [], undefined, client);
-    const { rows: [expense] } = await client.query(
+    const values = await validateExpense(draft, group.id, user, [], undefined, client, active);
+    const key = randomUUID();
+    const entryCurrency = currency ?? group.currency;
+    const expense = await write(client,
       `INSERT INTO expenses (group_id, creator_id, title, date, total, mode, payers, participants, allocations,
-         items, tax, tip, discount, receipt_id, category, currency)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-       RETURNING ${expenseProjection}`, [group.id, user, ...values, currency ?? group.currency]
+         items, tax, tip, discount, receipt_id, category, currency, id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+       RETURNING ${expenseProjection}`, [group.id, user, ...values, entryCurrency, key],
+      () => expenseResult(key, user, values, 1, entryCurrency, null)
     );
-    if (repeat) await client.query(
+    if (repeat) await write(client,
       'INSERT INTO recurring_expenses (expense_id, cadence, anchor) VALUES ($1, $2, $3)',
       [expense.id, repeat, expense.date]
     );
@@ -102,12 +118,13 @@ export function registerExpenseRoutes(router: Router, db: pg.Pool, {
       }
       const previous = [...current.payers, ...current.allocations].map((entry: Share) => entry.user);
       const values = await validateExpense(draft, res.locals.group.id, res.locals.user.id, previous, current.receipt_id, client);
-      const { rows: [expense] } = await client.query(
+      const expense = await write(client,
         `UPDATE expenses SET title = $2, date = $3, total = $4, mode = $5, payers = $6, participants = $7,
            allocations = $8, items = $9, tax = $10, tip = $11, discount = $12, receipt_id = $13, category = $14, currency = COALESCE($15, currency)
-         WHERE id = $1 RETURNING ${expenseProjection}`, [res.locals.expense, ...values, currency]
+         WHERE id = $1 RETURNING ${expenseProjection}`, [res.locals.expense, ...values, currency],
+        () => expenseResult(res.locals.expense, res.locals.user.id, values, revision + 1, currency ?? current.currency, current.conversion_id)
       );
-      if (repeat === null) await client.query('DELETE FROM recurring_expenses WHERE expense_id = $1', [expense.id]);
+      if (repeat === null) await write(client, 'DELETE FROM recurring_expenses WHERE expense_id = $1', [expense.id]);
       return expense;
     });
     res.json(expense);
@@ -119,8 +136,8 @@ export function registerExpenseRoutes(router: Router, db: pg.Pool, {
   });
 
   return {
-    validateExpenseDraft: (body: unknown, groupId: string, user: string, client: pg.Pool | pg.PoolClient) =>
-      validateExpense(parse(expenseSchema, body), groupId, user, [], undefined, client),
+    validateExpenseDraft: (body: unknown, groupId: string, user: string, client: Query, active: Set<string>) =>
+      validateExpense(parse(expenseSchema, body), groupId, user, [], undefined, client, active),
     writeExpense
   };
 }

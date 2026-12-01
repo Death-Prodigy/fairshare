@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
-import type pg from 'pg';
+import { write, type Database, type Query } from './database.js';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { formatPhone } from './phone.js';
@@ -8,8 +9,8 @@ import { currency, date, id, parse, positive } from './request-validation.js';
 import { paymentInstructions, paymentMethods } from './upi.js';
 
 type SettlementRouteDependencies = {
-  requireMembers: (groupId: string, users: string[], historical: string[], client: pg.PoolClient, includeDeparted: boolean) => Promise<void>;
-  retryWrite: <T>(req: Request, res: Response, work: (client: pg.PoolClient) => Promise<T>) => Promise<T>;
+  requireMembers: (groupId: string, users: string[], historical: string[], client: Query, includeDeparted: boolean) => Promise<void>;
+  retryWrite: <T>(req: Request, res: Response, work: (client: Query) => Promise<T>) => Promise<T>;
   ownedEntry: (table: 'repayments', value: string, res: Response, noun: string) => Promise<string>;
 };
 
@@ -17,7 +18,7 @@ const repayment = z.object({ from: id, to: id, amount: positive, date, currency:
 
 export const repaymentProjection = `id, creator_id AS "creatorId", from_id AS "from", to_id AS "to", amount, currency, conversion_id AS "conversionId", date::text`;
 
-export function registerSettlementRoutes(router: Router, db: pg.Pool, {
+export function registerSettlementRoutes(router: Router, db: Database, {
   requireMembers, retryWrite, ownedEntry
 }: SettlementRouteDependencies) {
   router.post('/groups/:group/upi-instructions', async (req, res) => {
@@ -43,12 +44,14 @@ export function registerSettlementRoutes(router: Router, db: pg.Pool, {
     const groupId = res.locals.group.id;
     const row = await retryWrite(req, res, async client => {
       await requireMembers(groupId, [from, to], [], client, true);
-      const { rows: [row] } = await client.query(
-        `INSERT INTO repayments (group_id, creator_id, from_id, to_id, amount, date, currency)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${repaymentProjection}`,
-        [groupId, res.locals.user.id, from, to, amount, date, currency ?? res.locals.group.currency]
+      const key = randomUUID();
+      const entryCurrency = currency ?? res.locals.group.currency;
+      return write(client,
+        `INSERT INTO repayments (group_id, creator_id, from_id, to_id, amount, date, currency, id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ${repaymentProjection}`,
+        [groupId, res.locals.user.id, from, to, amount, date, entryCurrency, key],
+        () => ({ id: key, creatorId: res.locals.user.id, from, to, amount, currency: entryCurrency, date, conversionId: null })
       );
-      return row;
     });
     res.status(201).json(row);
   });

@@ -1,7 +1,27 @@
 import type { Item } from './ledger.js';
 
-type Scan = { id: string; fields: null | { title: string; date: string; total: number;
-  tax: number; tip: number; discount: number; items: Omit<Item, 'users'>[] } };
+import { receiptFieldsFromText, type Fields } from './receipt-fields.js';
+
+type Scan = { id: string; fields: Fields | null };
+
+async function scanInBrowser(file: File) {
+  const modulePath = '/ocr/tesseract.esm.min.js';
+  const { default: { createWorker } } = await import(modulePath) as { default: typeof import('tesseract.js') };
+  const local = new URL('/ocr/', location.origin).href;
+  const worker = await new Promise<Awaited<ReturnType<typeof createWorker>>>((resolve, reject) => {
+    // Tesseract reports some language initialization failures through errorHandler only.
+    createWorker('eng', 1, {
+      langPath: local, workerPath: local + 'worker.min.js', corePath: local + 'tesseract-core-lstm.wasm.js',
+      workerBlobURL: false, cacheMethod: 'none', errorHandler: reject
+    }).then(resolve, reject);
+  });
+  try {
+    const { data } = await worker.recognize(file);
+    return receiptFieldsFromText(data);
+  } finally {
+    await worker.terminate();
+  }
+}
 
 export function receiptFields(receiptId?: string | null) {
   return `<details>
@@ -40,7 +60,10 @@ export async function scanReceipt(button: HTMLButtonElement, groupId: string, {
       reader.onerror = () => reject(Error('Choose the image again.'));
       reader.readAsDataURL(file);
     });
-    const { id, fields } = await upload('/groups/' + groupId + '/receipts', { mime: file.type, image });
+    const receipt = await upload('/groups/' + groupId + '/receipts', { mime: file.type, image });
+    const { id } = receipt;
+    const fields = document.documentElement.hasAttribute('data-sites')
+      ? await scanInBrowser(file).catch(() => null) : receipt.fields;
     input('receiptId').value = id;
     input('mode').value = 'itemized';
     if (fields) {

@@ -6,7 +6,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY scripts ./scripts
 ARG FAIRSHARE_BUILD_SHA
-RUN FAIRSHARE_BUILD_SHA=$FAIRSHARE_BUILD_SHA npm run build
+RUN FAIRSHARE_BUILD_SHA=$FAIRSHARE_BUILD_SHA npm run build:local
 
 FROM node:24-bookworm-slim
 WORKDIR /app

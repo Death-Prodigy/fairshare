@@ -33,6 +33,7 @@ const dialog = document.querySelector<HTMLDialogElement>('#dialog')!;
 let account: Account | null = null;
 let currentGroup: GroupDetails | null = null;
 let showRegistration = false;
+const hostedAuth = document.documentElement.hasAttribute('data-sites');
 let renderVersion = 0;
 let settingsNotice = '';
 let openExpense = location.hash.startsWith('#expense-') ? location.hash.slice(9) : '';
@@ -105,16 +106,26 @@ function accountUpiHelp(id: string | null) {
     : 'Add the UPI ID from your payment app to receive payments by ID.';
 }
 
-function authPage() {
+function authPage(profile?: { name: string } | null) {
+  if (hostedAuth && !profile) {
+    const returnTo = encodeURIComponent(location.pathname + location.search);
+    main.innerHTML = `<section class="auth"><div class="panel auth-panel">
+      <h1>Sign in to Fairshare</h1>
+      <a class="button primary" href="/api/auth/google?returnTo=${returnTo}">Continue with Google</a>
+    </div></section>`;
+    return;
+  }
+  const completing = Boolean(profile);
+  const registration = showRegistration || completing;
   main.innerHTML = `
     <section class="auth">
       <div class="panel auth-panel">
-        <h1>${showRegistration ? 'Create your account' : 'Sign in to Fairshare'}</h1>
-        <form data-form="${showRegistration ? 'register' : 'login'}" ${showRegistration ? 'novalidate' : ''}>
-          ${showRegistration ? `<label>${requiredLabel('Display name')}<input name="name" maxlength="120" autocomplete="name" required></label>` : ''}
-          <label>${requiredLabel('Email')}<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
-          <label>${requiredLabel('Password')}<input type="password" name="password" autocomplete="${showRegistration ? 'new-password' : 'current-password'}" ${showRegistration ? 'minlength="8"' : ''} maxlength="256" required></label>
-          ${showRegistration ? `
+        <h1>${completing ? 'Finish your profile' : registration ? 'Create your account' : 'Sign in to Fairshare'}</h1>
+        <form data-form="${completing ? 'complete-profile' : registration ? 'register' : 'login'}" ${registration ? 'novalidate' : ''}>
+          ${registration ? `<label>${requiredLabel('Display name')}<input name="name" maxlength="120" autocomplete="name" value="${escape(profile?.name ?? '')}" required></label>` : ''}
+          ${completing ? '' : `<label>${requiredLabel('Email')}<input type="email" name="email" autocomplete="email" maxlength="254" required></label>
+          <label>${requiredLabel('Password')}<input type="password" name="password" autocomplete="${registration ? 'new-password' : 'current-password'}" ${registration ? 'minlength="8"' : ''} maxlength="256" required></label>`}
+          ${registration ? `
             <label>${requiredLabel('UPI ID')}
               <input name="upiId" type="text" maxlength="${upiIdMaxLength}" required
                 autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"
@@ -125,9 +136,9 @@ function authPage() {
             ${phoneField(null, 'Optional. Include the country code for numbers outside India.')}
           ` : ''}
           <p class="error" role="alert" data-error hidden></p>
-          <button class="primary" type="submit">${showRegistration ? 'Register' : 'Sign in'}</button>
+          <button class="primary" type="submit">${completing ? 'Save profile' : registration ? 'Register' : 'Sign in'}</button>
         </form>
-        <button class="subtle" type="button" data-action="switch-auth">${showRegistration ? 'Back to sign in' : 'Create account'}</button>
+        ${completing ? '' : `<button class="subtle" type="button" data-action="switch-auth">${registration ? 'Back to sign in' : 'Create account'}</button>`}
       </div>
     </section>`;
   const input = main.querySelector<HTMLInputElement>('input[name="upiId"]');
@@ -333,6 +344,40 @@ function importForm(groupId: string) {
     </form>`);
 }
 
+function fetchGroup(path: string) {
+  const query = new URLSearchParams({ expensePage: String(expensePage), repaymentPage: String(repaymentPage) });
+  if (openExpense) query.set('entry', openExpense);
+  return request<GroupDetails>(path.split('/').slice(0, 3).join('/') + '?' + query);
+}
+
+function showGroup(group: GroupDetails) {
+  expensePage = group.pages.expenses.current;
+  repaymentPage = group.pages.repayments.current;
+  currentGroup = group;
+  renderGroup(group);
+}
+
+async function refreshGroup() {
+  if (!currentGroup) return;
+  const version = ++renderVersion;
+  const group = await fetchGroup(location.pathname).catch(() => null);
+  if (!group || version !== renderVersion) return;
+
+  // The dialog lives outside main. Keep editable inline forms and their disclosures too.
+  const forms = Array.from(main.querySelectorAll<HTMLFormElement>(
+    'details[open] > .expense-details form[data-form="comment"], form[data-form="rename-group"]'));
+  const disclosures = Array.from(main.querySelectorAll<HTMLDetailsElement>('details[id][open]'));
+  showGroup(group);
+  for (const details of disclosures) {
+    const updated = document.getElementById(details.id) as HTMLDetailsElement | null;
+    if (updated) updated.open = true;
+  }
+  for (const form of forms) {
+    const selector = form.dataset.id ? `[data-id="${form.dataset.id}"]` : '';
+    main.querySelector(`form[data-form="${form.dataset.form}"]${selector}`)?.replaceWith(form);
+  }
+}
+
 async function render() {
   const version = ++renderVersion;
   currentGroup = null;
@@ -357,7 +402,9 @@ async function render() {
       ${icon(symbol)}${label}</a>`).join('') : '';
     if (!user) {
       feedAction.hidden = true;
-      authPage();
+      const profile = hostedAuth ? await request<{ name: string } | null>('/auth/profile') : null;
+      if (version !== renderVersion) return;
+      authPage(profile);
       return;
     }
     if (isInvitationPath(path)) {
@@ -396,14 +443,9 @@ async function render() {
       const report = await request<Report>(path.replace(/reports$/, 'report') + location.search);
       if (version === renderVersion) main.innerHTML = reportPage(report, importNotice);
     } else if (path.startsWith('/groups/')) {
-      const query = new URLSearchParams({ expensePage: String(expensePage), repaymentPage: String(repaymentPage) });
-      if (openExpense) query.set('entry', openExpense);
-      const response = await request<GroupDetails>(path.split('/').slice(0, 3).join('/') + '?' + query);
+      const response = await fetchGroup(path);
       if (version !== renderVersion) return;
-      expensePage = response.pages.expenses.current;
-      repaymentPage = response.pages.repayments.current;
-      currentGroup = response;
-      renderGroup(response);
+      showGroup(response);
       if (openExpense) document.getElementById('expense-' + openExpense)?.scrollIntoView({ block: 'nearest' });
     } else {
       const groups = await request<Group[]>('/groups');
@@ -581,7 +623,7 @@ document.addEventListener('submit', async event => {
   if (!action) return;
   event.preventDefault();
   notify(form);
-  if (action === 'register') {
+  if (action === 'register' || action === 'complete-profile') {
     const upi = form.querySelector<HTMLInputElement>('input[name="upiId"]')!;
     validateSignupUpi(upi);
     const invalid = form.querySelector<HTMLInputElement>('input:invalid');
@@ -600,7 +642,8 @@ document.addEventListener('submit', async event => {
     switch (action) {
       case 'register':
       case 'login':
-        await request('/' + action, 'POST', Object.fromEntries(data));
+      case 'complete-profile':
+        await request(action === 'complete-profile' ? '/auth/profile' : '/' + action, 'POST', Object.fromEntries(data));
         showRegistration = false;
         if (location.pathname === '/') go('/');
         else await render();
@@ -774,7 +817,7 @@ document.addEventListener('click', async event => {
       break;
     case 'close-dialog': dialog.close(); break;
     case 'remove-member':
-      membership.confirmRemoval(group!.members, id);
+      membership.confirmRemoval(group!.members, id, group!.ledgers);
       break;
     case 'ledger-page': {
       const page = Number(target.dataset.page);
@@ -818,6 +861,10 @@ document.addEventListener('click', async event => {
       await membership.revokeInvites(group!.id, target);
       break;
   }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') void refreshGroup();
 });
 
 window.addEventListener('popstate', () => {

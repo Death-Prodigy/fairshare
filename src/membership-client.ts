@@ -1,4 +1,4 @@
-import { escape } from './client-format.js';
+import { escape, money } from './client-format.js';
 
 export type Member = { id: string; name: string; role: 'member' | 'admin'; active: boolean };
 
@@ -67,9 +67,15 @@ export function createMembershipActions({ request, go, openDialog, notify, membe
       await request(path + '/members/' + form.dataset.id, 'DELETE');
       await membershipChanged(members.find(member => member.id === form.dataset.id)!.name + ' removed.');
     },
-    confirmRemoval(members: Member[], id: string) {
-      openDialog('Remove ' + members.find(member => member.id === id)!.name, `
+    confirmRemoval(members: Member[], id: string, ledgers: Record<string, { balances: Record<string, number> }>) {
+      const name = members.find(member => member.id === id)!.name;
+      const outstanding = Object.entries(ledgers).flatMap(([currency, { balances }]) => {
+        const amount = balances[id] ?? 0;
+        return amount ? [`<li>${escape(name)} ${amount < 0 ? 'owes' : 'is owed'} ${money(Math.abs(amount), currency)} (${currency}).</li>`] : [];
+      });
+      openDialog('Remove ' + name, `
         <form data-form="remove-member" data-id="${id}">
+          ${outstanding.length ? `<div><strong>Outstanding balance</strong><ul>${outstanding.join('')}</ul></div>` : ''}
           <p>Removing a member revokes current invite links and stops expenses that repeat with them. Their recorded expenses and balances stay in the group.</p>
           <p class="error" role="alert" data-error hidden></p>
           <div class="actions"><button class="danger">Confirm removal</button>

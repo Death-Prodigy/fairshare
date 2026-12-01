@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-ledger-resume",
+  "title": "Returning to the group updates the ledger and preserves an expense draft",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs ledger-resume",
+      "timeoutSeconds": 90
+    }
+  ]
+}
