@@ -1,0 +1,15 @@
+{
+  "id": "fairshare-receipt-correction-tally",
+  "title": "Record and reopen aggregate receipt correction counts on the local machine",
+  "target": "any",
+  "required": true,
+  "secrets": [],
+  "steps": [
+    {
+      "kind": "command",
+      "name": "Record a fictional review, reject invalid counts and clear the tally",
+      "run": "node --test e2e/receipt-correction-tally.test.mjs",
+      "timeoutSeconds": 30
+    }
+  ]
+}

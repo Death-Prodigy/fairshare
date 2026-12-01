@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-complete",
+  "title": "Serve the checked out commit and complete a local expense workflow",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs complete",
+      "timeoutSeconds": 90
+    }
+  ]
+}

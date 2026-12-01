@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-debt-simplification",
+  "title": "Simplify a debt cycle and reverse a partial repayment",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs debt",
+      "timeoutSeconds": 90
+    }
+  ]
+}

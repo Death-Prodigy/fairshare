@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-debt-module",
+  "title": "Conserve every member balance when simplifying uneven debt",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "npm run test:affected -- --test-name-pattern=fairshare-debt-module tests/app.test.ts",
+      "timeoutSeconds": 90
+    }
+  ]
+}

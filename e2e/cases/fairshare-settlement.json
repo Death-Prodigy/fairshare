@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-settlement",
+  "title": "Verify the settlement route module with a partial repayment, permission check and reversal",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-settlement.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

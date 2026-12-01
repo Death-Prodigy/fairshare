@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-expense-conversion-detail",
+  "title": "Show saved conversion details for an expense and refund at phone width",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs expense-conversion-detail",
+      "timeoutSeconds": 90
+    }
+  ]
+}

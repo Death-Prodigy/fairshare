@@ -1,0 +1,63 @@
+import type { Item } from './ledger.js';
+
+type Scan = { id: string; fields: null | { title: string; date: string; total: number;
+  tax: number; tip: number; discount: number; items: Omit<Item, 'users'>[] } };
+
+export function receiptFields(receiptId?: string | null) {
+  return `<details>
+  <summary>Receipt</summary>
+  <label>Receipt image<input type="file" name="receipt-image" accept="image/png,image/jpeg"></label>
+  <input type="hidden" name="receiptId" value="${receiptId ?? ''}">
+  <button type="button" data-action="scan-receipt">Scan receipt</button>
+  <p class="hint">Fairshare reads the image locally.</p>
+  <p role="status" data-scan-status>${receiptId ? 'Receipt attached.' : ''}</p>
+</details>`;
+}
+
+export async function scanReceipt(button: HTMLButtonElement, groupId: string, {
+  upload, plainAmount, itemRow, splitFields
+}: {
+  upload: (path: string, payload: { mime: string; image: string }) => Promise<Scan>;
+  plainAmount: (amount: number) => string;
+  itemRow: (item: Item) => string;
+  splitFields: (form: HTMLFormElement) => void;
+}) {
+  const form = button.form!;
+  const input = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const file = input('receipt-image').files?.[0];
+  const status = form.querySelector<HTMLElement>('[data-scan-status]')!;
+  if (!file || !['image/png', 'image/jpeg'].includes(file.type) || file.size > 5_000_000) {
+    status.textContent = 'Choose a PNG or JPEG up to 5 MB.';
+    return;
+  }
+  const save = form.querySelector<HTMLButtonElement>('button[type="submit"], button.primary')!;
+  button.disabled = save.disabled = true;
+  status.textContent = 'Scanning receipt…';
+  try {
+    const image = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(',')[1]);
+      reader.onerror = () => reject(Error('Choose the image again.'));
+      reader.readAsDataURL(file);
+    });
+    const { id, fields } = await upload('/groups/' + groupId + '/receipts', { mime: file.type, image });
+    input('receiptId').value = id;
+    input('mode').value = 'itemized';
+    if (fields) {
+      if (fields.title) input('title').value = fields.title.slice(0, 120);
+      if (fields.date) input('date').value = fields.date;
+      if (fields.total) input('total').value = plainAmount(fields.total);
+      for (const field of ['tax', 'tip', 'discount'] as const) {
+        input(field).value = fields[field] ? plainAmount(fields[field]) : '';
+      }
+      if (fields.items.length) form.querySelector('[data-item-list]')!.innerHTML =
+        fields.items.map(item => itemRow({ ...item, users: [] })).join('');
+    }
+    splitFields(form);
+    status.textContent = fields ? 'Review the scanned fields before saving.' : 'Enter the receipt items by hand.';
+  } catch (error) {
+    status.textContent = (error as Error).message;
+  } finally {
+    button.disabled = save.disabled = false;
+  }
+}

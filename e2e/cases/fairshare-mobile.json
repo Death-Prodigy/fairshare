@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-mobile",
+  "title": "Run the phone-width split, spending and repayment walkthrough and verify the extracted expense view and rehearsal tally",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-mobile.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

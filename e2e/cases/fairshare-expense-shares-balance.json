@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-expense-shares-balance",
+  "title": "Trace saved shares and group balances after repayment",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-expense-shares-balance.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

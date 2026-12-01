@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-upi-handoff",
+  "title": "Load the UPI handoff module and confirm an INR repayment manually",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-upi-handoff.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-quickstart",
+  "title": "Start Fairshare from the README quickstart",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "npm run test:affected -- tests/quickstart.test.ts",
+      "timeoutSeconds": 90
+    }
+  ]
+}

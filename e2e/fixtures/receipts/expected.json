@@ -1,0 +1,141 @@
+[
+  {
+    "image": "alves.png",
+    "source": {
+      "url": "https://commons.wikimedia.org/wiki/File:Alves_receipt_%282019%29_01.jpg",
+      "author": "Donald Trung Quoc Don (Chữ Hán: 徵國單) – Wikimedia Commons",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "edits": "Cropped borders and masked address, phone, cashier name, terminal, time and transaction references. Re-encoded as PNG without metadata."
+    },
+    "merchant": "Alves Supermarket",
+    "date": "2019-02-14",
+    "currency": "unreadable",
+    "total": 702,
+    "lineItems": [
+      {
+        "description": "PLASTIC FORKS 25 ST.",
+        "amount": 95
+      },
+      {
+        "description": "PLASTIC FORKS 25 ST.",
+        "amount": 95
+      },
+      {
+        "description": "ROUND WHITE FOAM PLATE 7''",
+        "amount": 161
+      },
+      {
+        "description": "ROUND WHITE FOAM PLATE 7''",
+        "amount": 161
+      },
+      {
+        "description": "PLASTIC FORKS 25 ST.",
+        "amount": 95
+      },
+      {
+        "description": "PLASTIC FORKS 25 ST.",
+        "amount": 95
+      }
+    ]
+  },
+  {
+    "image": "bon-bini.png",
+    "source": {
+      "url": "https://commons.wikimedia.org/wiki/File:B%E1%BB%8Dn_Bini_Supermarket_receipt_%282019%29_02.jpg",
+      "author": "Donald Trung Quoc Don (Chữ Hán: 徵國單) – Wikimedia Commons",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "edits": "Cropped and resized, then masked address, phone, fiscal registration, time and transaction references. Re-encoded as PNG without metadata."
+    },
+    "merchant": "Bon Bini Supermarket",
+    "date": "unreadable",
+    "currency": "unavailable",
+    "total": 724,
+    "lineItems": [
+      {
+        "description": "PANOLINI BABY WIPES 72PC",
+        "amount": 529
+      },
+      {
+        "description": "PANOLINI BABY WIPES 20PC",
+        "amount": 195
+      }
+    ]
+  },
+  {
+    "image": "combi.png",
+    "source": {
+      "url": "https://commons.wikimedia.org/wiki/File:Combi-Verbrauchermarkt_receipt%2C_Hesel_%282019%29_15.jpg",
+      "author": "Donald Trung Quoc Don (Chữ Hán: 徵國單) – Wikimedia Commons",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "edits": "Cropped footer and masked branch information, tax identifier, time and transaction references. Re-encoded as PNG without metadata."
+    },
+    "merchant": "Combi Verbrauchermarkt",
+    "date": "2019-05-02",
+    "currency": "EUR",
+    "total": 1899,
+    "lineItems": [
+      {
+        "description": "Jack Daniels",
+        "amount": 1899
+      }
+    ]
+  },
+  {
+    "image": "oude.png",
+    "source": {
+      "url": "https://commons.wikimedia.org/wiki/File:Real_receipt%2C_Oude_Pekela_%282019%29_01.jpg",
+      "author": "Donald Trung Quoc Don (Chữ Hán: 徵國單) – Wikimedia Commons",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "edits": "Cropped footer with loyalty number and masked branch information, barcode, time and transaction references. Re-encoded as PNG without metadata."
+    },
+    "merchant": "real",
+    "date": "2019-12-12",
+    "currency": "EUR",
+    "total": 1389,
+    "lineItems": [
+      {
+        "description": "RI GULASCH A.D.KEU",
+        "amount": 827
+      },
+      {
+        "description": "MERLOT GRAND SUD V",
+        "amount": 139
+      },
+      {
+        "description": "KARTOFFELN LOSE",
+        "amount": 170
+      },
+      {
+        "description": "TIP KAFFEEWEISSER",
+        "amount": 75
+      },
+      {
+        "description": "rBIO ITAL.KRAEUT 5",
+        "amount": 79
+      },
+      {
+        "description": "CREME FRAICHE 30%",
+        "amount": 99
+      }
+    ]
+  },
+  {
+    "image": "spar.png",
+    "source": {
+      "url": "https://commons.wikimedia.org/wiki/File:SPAR_Stuiver_receipt%2C_Winschoten_%282019%29_01.jpg",
+      "author": "Donald Trung Quoc Don (Chữ Hán: 徵國單) – Wikimedia Commons",
+      "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+      "edits": "Cropped footer and masked store contact information, cashier and register identifiers, time and receipt reference. Re-encoded as PNG without metadata."
+    },
+    "merchant": "Spar Stuiver",
+    "date": "2019-05-04",
+    "currency": "EUR",
+    "total": 238,
+    "lineItems": [
+      {
+        "description": "Monchou Kaas",
+        "amount": 238
+      }
+    ]
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-signup-upi",
+  "title": "Register with visibly marked required fields and confirm an ID-only UPI payment",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-signup-upi.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

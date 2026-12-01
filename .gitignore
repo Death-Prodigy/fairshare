@@ -1,0 +1,7 @@
+.mainworks/
+.claude/settings.local.json
+.graphyard/
+node_modules/
+dist/
+.fairshare/
+.env

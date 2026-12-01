@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-sleek-ui",
+  "title": "Verify the shared Fairshare design and responsive ledger interactions",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-sleek-ui.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

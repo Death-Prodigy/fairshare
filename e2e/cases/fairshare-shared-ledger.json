@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-shared-ledger",
+  "title": "Three members read the same ledger and an outsider is refused",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs shared-ledger",
+      "timeoutSeconds": 90
+    }
+  ]
+}

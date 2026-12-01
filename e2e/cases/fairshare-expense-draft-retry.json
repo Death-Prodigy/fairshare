@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-expense-draft-retry",
+  "title": "Retry failed expense saves without losing the draft",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-expense-draft-retry.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

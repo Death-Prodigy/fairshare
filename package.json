@@ -1,0 +1,42 @@
+{
+  "name": "fairshare",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/build-stamp.mjs",
+    "typecheck": "tsc --noEmit",
+    "start": "if [ -n \"$FAIRSHARE_DATABASE_URL\" ]; then exec node dist/server.js; fi; npm run build && exec node dist/local.js",
+    "start:local": "node dist/local.js",
+    "migrate": "node dist/db.js",
+    "pretest": "npm run build",
+    "test": "node --test --test-reporter=tap tests/*.test.ts",
+    "test:affected": "node --test",
+    "share": "exec node scripts/share.mjs"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "csv-parse": "^7.0.3",
+    "csv-stringify": "^6.9.0",
+    "embedded-postgres": "^17.12.0-beta.19",
+    "express": "^5.3.0",
+    "libphonenumber-js": "1.13.17",
+    "pg": "^8.23.1",
+    "qrcode": "1.5.4",
+    "tesseract.js": "^7.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "1.5.6",
+    "jsqr": "1.4.0",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0",
+    "typescript": "^7.0.2"
+  }
+}

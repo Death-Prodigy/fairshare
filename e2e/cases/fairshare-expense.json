@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-expense",
+  "title": "Exercise the extracted expense routes and browser form with multi-payer creation, invalid and valid edits, deletion, and weighted splits",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-expense.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

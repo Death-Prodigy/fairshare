@@ -1,0 +1,33 @@
+name: fairshare
+services:
+  fairshare-db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_USER: fairshare
+      POSTGRES_DB: fairshare
+      POSTGRES_PASSWORD: ${FAIRSHARE_DB_PASSWORD:?Set FAIRSHARE_DB_PASSWORD in .env}
+    volumes:
+      - fairshare-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "fairshare", "-d", "fairshare"]
+      interval: 3s
+      timeout: 3s
+      retries: 12
+  fairshare-app:
+    build: .
+    environment:
+      FAIRSHARE_DATABASE_URL: postgresql://fairshare:${FAIRSHARE_DB_PASSWORD}@fairshare-db:5432/fairshare
+      FAIRSHARE_HOST: 0.0.0.0
+      PORT: 43911
+    ports:
+      - "127.0.0.1:43911:43911"
+    depends_on:
+      fairshare-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:43911/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 4s
+      retries: 6
+volumes:
+  fairshare-data:

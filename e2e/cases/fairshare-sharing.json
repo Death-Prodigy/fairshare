@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-sharing",
+  "title": "Invite friends through HTTPS and keep expenses and receipts private",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs sharing",
+      "timeoutSeconds": 90
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-phone-payment",
+  "title": "Use signup phone or a saved UPI ID to pay and confirm manually",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-phone-payment.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

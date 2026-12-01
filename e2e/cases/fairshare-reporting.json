@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-reporting",
+  "title": "Render reports through the extracted view, filter and import CSV",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs reporting",
+      "timeoutSeconds": 90
+    }
+  ]
+}

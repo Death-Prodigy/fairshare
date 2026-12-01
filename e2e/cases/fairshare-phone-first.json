@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-phone-first",
+  "title": "Try a saved phone first and switch payment methods before confirming",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-phone-first.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

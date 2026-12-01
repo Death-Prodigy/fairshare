@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-mobile-redesign",
+  "title": "Use the Fairshare mobile app from group feed to confirmed settlement and totals",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-mobile-redesign.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

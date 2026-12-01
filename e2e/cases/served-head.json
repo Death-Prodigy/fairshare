@@ -1,0 +1,20 @@
+{
+  "id": "served-head",
+  "title": "The head serves and answers",
+  "description": "The served head answers a request: the check every end-to-end case shares. Mainworks's onboarding wrote it as this repository's first case (e2e/cases/served-head.json); give the application its own cases beside it.",
+  "tags": [
+    "onboarding"
+  ],
+  "target": "any",
+  "required": false,
+  "secrets": [],
+  "steps": [
+    {
+      "kind": "http",
+      "name": "the served head answers successfully",
+      "method": "GET",
+      "path": "/",
+      "status": 200
+    }
+  ]
+}

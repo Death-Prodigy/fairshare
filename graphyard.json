@@ -1,0 +1,134 @@
+{
+  "delivery": {
+    "mode": "local",
+    "mergeGate": {
+      "preMerge": [],
+      "perCandidate": []
+    },
+    "candidateSchedule": "0 */6 * * *",
+    "deploy": {
+      "adapter": "command",
+      "uat": null,
+      "production": null
+    },
+    "previews": "local",
+    "candidateMaxChanges": 5,
+    "productionVerification": true,
+    "applications": [
+      {
+        "id": "fairshare",
+        "kind": "node",
+        "directory": ".",
+        "build": "npm run build",
+        "start": "if [ ! -f dist/local.js ] || [ ! -f dist/build-sha ]; then npm run build || exit; fi; FAIRSHARE_DB_PORT=0 exec node dist/local.js",
+        "versionPath": "/healthz"
+      }
+    ],
+    "cases": {
+      "fairshare-app": "fairshare",
+      "fairshare-accounts-groups": "fairshare",
+      "fairshare-shared-ledger": "fairshare",
+      "fairshare-expense": "fairshare",
+      "fairshare-advanced-split-renderer": "fairshare",
+      "fairshare-expense-context": "fairshare",
+      "fairshare-expense-shares-balance": "fairshare",
+      "fairshare-expense-icons": "fairshare",
+      "fairshare-expense-feedback": "fairshare",
+      "fairshare-expense-draft-retry": "fairshare",
+      "fairshare-settlement": "fairshare",
+      "fairshare-upi-handoff": "fairshare",
+      "fairshare-phone-payment": "fairshare",
+      "fairshare-phone-first": "fairshare",
+      "fairshare-signup-upi": "fairshare",
+      "fairshare-mobile": "fairshare",
+      "fairshare-mobile-redesign": "fairshare",
+      "fairshare-sleek-ui": "fairshare",
+      "fairshare-roles": "fairshare",
+      "fairshare-debt-module": "fairshare",
+      "fairshare-debt-simplification": "fairshare",
+      "fairshare-collaboration": "fairshare",
+      "fairshare-receipt": "fairshare",
+      "fairshare-currency-conversion": "fairshare",
+      "fairshare-expense-conversion-detail": "fairshare",
+      "fairshare-reporting": "fairshare",
+      "fairshare-report-route-module": "fairshare",
+      "fairshare-mobile-complete": "fairshare",
+      "fairshare-complete": "fairshare",
+      "fairshare-quickstart": "fairshare",
+      "fairshare-local-serving": "fairshare",
+      "full-suite-pinned": "fairshare",
+      "fairshare-receipt-benchmark": "fairshare",
+      "fairshare-receipt-correction-tally": "fairshare",
+      "fairshare-sharing": "fairshare"
+    }
+  },
+  "e2e": {
+    "serve": {
+      "command": "npm run build && FAIRSHARE_DB_PORT=0 exec node dist/local.js",
+      "url": "http://127.0.0.1:43911/healthz",
+      "readySeconds": 60
+    }
+  },
+  "featureMap": [
+    {
+      "name": "Database health",
+      "url": "/healthz",
+      "traps": []
+    },
+    {
+      "name": "Accounts and group invitations",
+      "command": "node e2e/browser.mjs accounts-groups",
+      "traps": []
+    },
+    {
+      "name": "Shared expenses and flexible splits",
+      "command": "node e2e/browser.mjs expense",
+      "traps": []
+    },
+    {
+      "name": "Balances and repayments",
+      "command": "node e2e/browser.mjs settlement",
+      "traps": []
+    },
+    {
+      "name": "Phone layout",
+      "command": "node e2e/browser.mjs mobile",
+      "traps": []
+    },
+    {
+      "name": "Group settings and membership",
+      "command": "node e2e/browser.mjs roles",
+      "traps": []
+    },
+    {
+      "name": "Share expenses and deliver comment mentions",
+      "command": "node e2e/browser.mjs collaboration",
+      "traps": []
+    },
+    {
+      "name": "Scan, correct and assign items from a protected receipt",
+      "command": "node e2e/browser.mjs receipt",
+      "traps": []
+    },
+    {
+      "name": "Keep currencies separate until a confirmed conversion",
+      "command": "node e2e/browser.mjs currency",
+      "traps": []
+    },
+    {
+      "name": "Filter reports, reuse a default split and preview CSV changes",
+      "command": "node e2e/browser.mjs reporting",
+      "traps": []
+    },
+    {
+      "name": "Persist a paginated phone ledger and protected receipts across restart",
+      "command": "node e2e/browser.mjs mobile-complete",
+      "traps": []
+    },
+    {
+      "name": "Serve the checked out commit and complete a local expense workflow",
+      "command": "node e2e/browser.mjs complete",
+      "traps": []
+    }
+  ]
+}

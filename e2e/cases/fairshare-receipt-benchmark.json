@@ -1,0 +1,29 @@
+{
+  "id": "fairshare-receipt-benchmark",
+  "title": "Measure corrections on every receipt benchmark image through the Fairshare expense form",
+  "target": "any",
+  "required": true,
+  "secrets": [],
+  "steps": [
+    {
+      "kind": "http",
+      "name": "The Fairshare app is healthy",
+      "method": "GET",
+      "path": "/healthz",
+      "status": 200,
+      "expect": [{ "path": "database", "equals": "ok" }]
+    },
+    {
+      "kind": "command",
+      "name": "Open and validate the complete receipt benchmark",
+      "run": "node --test e2e/receipt-benchmark.test.mjs",
+      "timeoutSeconds": 30
+    },
+    {
+      "kind": "command",
+      "name": "Scan and score every benchmark receipt",
+      "run": "node e2e/browser.mjs receipt-benchmark",
+      "timeoutSeconds": 120
+    }
+  ]
+}

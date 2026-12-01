@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-collaboration",
+  "title": "Share expenses and deliver comment mentions",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs collaboration",
+      "timeoutSeconds": 90
+    }
+  ]
+}

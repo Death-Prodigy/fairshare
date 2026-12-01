@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-receipt",
+  "title": "Correct scanned items and save a manual fallback at phone width, with protected receipt attachments",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs receipt",
+      "timeoutSeconds": 90
+    }
+  ]
+}

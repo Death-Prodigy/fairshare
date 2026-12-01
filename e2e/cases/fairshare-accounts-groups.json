@@ -1,0 +1,21 @@
+{
+  "id": "fairshare-accounts-groups",
+  "title": "Manage account sessions and share a group by invitation",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "npm run test:affected -- --test-name-pattern=fairshare-account-routes tests/app.test.ts",
+      "timeoutSeconds": 90
+    },
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs accounts-groups",
+      "timeoutSeconds": 90
+    }
+  ]
+}

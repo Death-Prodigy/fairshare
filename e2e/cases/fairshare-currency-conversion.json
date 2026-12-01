@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-currency-conversion",
+  "title": "Reject overflowing conversions and conserve confirmed expenses and refunds",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs currency",
+      "timeoutSeconds": 90
+    }
+  ]
+}

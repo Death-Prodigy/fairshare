@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-mobile-complete",
+  "title": "Render the full phone report and preserve the ledger and receipts across restart",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs mobile-complete",
+      "timeoutSeconds": 120
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-app",
+  "title": "Fairshare starts with PostgreSQL and accepts group writes",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs app",
+      "timeoutSeconds": 90
+    }
+  ]
+}

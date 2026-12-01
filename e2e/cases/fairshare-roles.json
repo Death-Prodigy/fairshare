@@ -1,0 +1,16 @@
+{
+  "id": "fairshare-roles",
+  "title": "Promote, cancel and confirm removal, reject last-admin demotion, and rejoin",
+  "tags": [
+    "fairshare"
+  ],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs roles",
+      "timeoutSeconds": 90
+    }
+  ]
+}

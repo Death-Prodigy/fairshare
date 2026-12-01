@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#091320">
+  <title>Fairshare</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/client.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" data-nav><span class="brand-mark" aria-hidden="true"><svg class="line-icon" viewBox="0 0 24 24" focusable="false"><path d="M4 8h15m-4-4 4 4-4 4m5 4H5m4-4-4 4 4 4"/></svg></span>Fairshare</a>
+    </div>
+  </header>
+  <main id="main" aria-busy="true"></main>
+  <div id="feed-action" hidden>
+    <button class="primary" type="button" data-action="new-expense">Add expense</button>
+  </div>
+  <nav id="account-menu" aria-label="Main navigation" hidden></nav>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

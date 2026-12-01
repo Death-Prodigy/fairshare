@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-local-serving",
+  "title": "Start a clean Fairshare checkout from Mainworks local serving configuration",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "npm run test:affected -- tests/local-serving.test.ts",
+      "timeoutSeconds": 90
+    }
+  ]
+}

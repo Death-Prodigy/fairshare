@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-expense-feedback",
+  "title": "Save expenses with optional payers and settle a three-person group",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-expense-feedback.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

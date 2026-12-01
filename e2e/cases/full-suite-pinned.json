@@ -1,0 +1,14 @@
+{
+  "id": "full-suite-pinned",
+  "title": "Fairshare passes its full suite under an unmapped trial UID",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node tests/support/full-suite-pinned.mjs",
+      "timeoutSeconds": 180
+    }
+  ]
+}
