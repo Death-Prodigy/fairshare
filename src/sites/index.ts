@@ -18,6 +18,7 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', true);
 app.get('/healthz', async (_req, res) => {
+  res.set('X-Fairshare-Runtime', 'sites-worker');
   try {
     await db.query('SELECT 1 FROM fairshare_revision LIMIT 1');
     res.json({ status: 'ok', database: 'ok', commit: FAIRSHARE_COMMIT });

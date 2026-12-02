@@ -6,7 +6,7 @@ export type Report = {
   group: { id: string; name: string }; filters: { currency: string; q?: string; category?: string; person?: string; from?: string; to?: string };
   members: { id: string; name: string }[]; currencies: string[]; categoryOptions: string[];
   spending: { group: number; yours: number; percent: number | null };
-  totalPaid: number; totalShare: number; repaid: number; outstanding: number;
+  repaid: number; outstanding: number;
   people: (ReportRow & { id: string; name: string; paidPercent: number; sharePercent: number; sent: number; received: number; outstanding: number })[];
   categories: (ReportRow & { name: string })[]; months: (ReportRow & { name: string })[];
   entries: (ReportRow & { id: string; title: string; category: string; date: string })[];
@@ -41,9 +41,28 @@ export function reportPage(report: Report, importNotice: string) {
   const period = monthly ? month(date) : filters.from || filters.to
     ? [filters.from && 'From ' + formatDate(filters.from), filters.to && 'Until ' + formatDate(filters.to)].filter(Boolean).join(' · ')
     : 'All time';
+  const person = members.find(member => member.id === filters.person)?.name;
+  const titleSearch = filters.q?.trim();
+  const expenseScope = [
+    person && 'Full cost of matching expenses ' + person + ' paid toward or shared',
+    filters.category && 'Category: ' + filters.category,
+    titleSearch && 'Title contains “' + titleSearch + '”'
+  ].filter(Boolean).join(' · ');
+  const spendingDetails = [currency, period, expenseScope || 'All expenses'].join(' · ');
+  const repaymentScope = person ? 'Sent by ' + person : 'Whole group';
+  const balanceScope = person || 'Whole group';
+  const balanceLabel = !person ? 'Outstanding debt' : report.outstanding < 0 ? 'Amount owed'
+    : report.outstanding > 0 ? 'Amount to receive' : 'Outstanding balance';
   const sharePercent = report.spending.percent;
-  const percentage = sharePercent === null ? 'No percentage at zero spending' : percent(sharePercent) + ' of group spending';
+  const filteredSpending = Boolean(expenseScope || filters.from || filters.to);
+  const spendingScope = filteredSpending ? 'spending on matching expenses' : 'group spending';
+  const percentage = sharePercent === null ? '' : percent(sharePercent) + ' of ' + spendingScope;
   const chart = sharePercent !== null && sharePercent >= 0 && sharePercent <= 100;
+  const totalRow = (id: string, label: string, amount: number, scope: string) => `
+    <div class="report-total" role="group" aria-labelledby="${id}-label ${id}-scope">
+      <span id="${id}-label">${label}</span><strong>${value(amount)}</strong>
+      <small id="${id}-scope">${escape(scope)}</small>
+    </div>`;
   const buckets = (title: string, rows: (ReportRow & { name: string })[]) => {
     const max = Math.max(1, ...rows.flatMap(row => [Math.abs(row.paid), Math.abs(row.share)]));
     return `<section class="panel"><h2>${title}</h2>
@@ -55,8 +74,9 @@ export function reportPage(report: Report, importNotice: string) {
   };
   return `
     <a href="/groups/${group.id}" data-nav class="back-link" aria-label="Back to ${escape(group.name)}">${icon('back')} ${escape(group.name)}</a>
-    <div class="page-heading"><h1 tabindex="-1">Totals</h1><p class="hint">${period} · ${currency}</p></div>
-    <nav class="actions report-period" aria-label="Spending period">
+    <div class="page-heading"><h1 tabindex="-1">Totals</h1></div>
+    <nav class="actions report-period" aria-label="Report period"
+      aria-description="Applies to spending and recorded repayments. Outstanding debt is current.">
       <a class="button" data-nav href="${link({ from: '', to: '' })}" ${period === 'All time' ? 'aria-current="true"' : ''}>All time</a>
       ${monthly ? `<a class="button" data-nav href="${link(monthRange(date, -1))}" aria-label="Previous month">${icon('back')}</a>
         <span>${month(date)}</span>
@@ -64,21 +84,23 @@ export function reportPage(report: Report, importNotice: string) {
         : `<a class="button" data-nav href="${link(monthRange(new Date()))}">This month</a>`}
     </nav>
     ${available.length > 1 ? `<form class="currency-picker" data-report-currency>
-      <label>Spending currency<select name="currency">${currencyOptions(currency, available)}</select></label>
+      <label>Report currency<select name="currency">${currencyOptions(currency, available)}</select></label>
     </form>` : ''}
-    ${filters.person || filters.category || filters.q ? `<p class="hint">Filtered expenses
-      ${filters.person ? ' · ' + escape(members.find(person => person.id === filters.person)!.name) : ''}
-      ${filters.category ? ' · ' + escape(filters.category) : ''}${filters.q ? ' · ' + escape(filters.q) : ''}</p>` : ''}
-    <section class="panel spending-card" aria-label="Spending summary">
-      ${chart ? `<svg class="spending-ring" role="img" aria-label="Your share is ${percentage}" viewBox="0 0 120 120">
-        <circle class="ring-track" cx="60" cy="60" r="49"></circle>
-        <circle class="ring-share" cx="60" cy="60" r="49" pathLength="100" stroke-dasharray="${sharePercent} 100"></circle>
-      </svg>` : ''}
-      <div>
-        <p>Group spending<strong>${value(report.spending.group)}</strong></p>
-        <p>Your share<strong>${value(report.spending.yours)}</strong><small>${percentage}</small></p>
+    <section class="panel spending-card" aria-label="Totals summary">
+      <div class="spending-expenses">
+        ${totalRow('report-spending', 'Group spending', report.spending.group, spendingDetails)}
+        <div class="spending-share" role="group" aria-labelledby="report-share-label" aria-describedby="report-spending-scope">
+          ${chart ? `<svg class="spending-ring" aria-hidden="true" focusable="false" viewBox="0 0 120 120">
+            <circle class="ring-track" cx="60" cy="60" r="49"></circle>
+            <circle class="ring-share" cx="60" cy="60" r="49" pathLength="100" stroke-dasharray="${sharePercent} 100"></circle>
+          </svg>` : ''}
+          <div><span id="report-share-label">Your share</span> <strong>${value(report.spending.yours)}</strong>${percentage ? ` <small>${percentage}</small>` : ''}</div>
+        </div>
       </div>
+      ${totalRow('report-repayments', 'Recorded repayments', report.repaid, currency + ' · ' + period + ' · ' + repaymentScope)}
+      ${totalRow('report-balance', balanceLabel, Math.abs(report.outstanding), currency + ' · Current · ' + balanceScope)}
     </section>
+    <p class="hint">Repayments change balances. Spending adds up expenses.</p>
     ${importNotice ? `<p role="status">${escape(importNotice)}</p>` : ''}
     <details class="panel disclosure" ${filters.person || filters.category || filters.q ? 'open' : ''}>
       <summary>Filters</summary>
@@ -97,12 +119,6 @@ export function reportPage(report: Report, importNotice: string) {
       <button>Apply filters</button>
     </form></details>
     <details class="panel disclosure"><summary>Breakdowns</summary>
-    <section class="metrics report-metrics" aria-label="Report totals">
-      <div><span>Paid</span><strong>${value(report.totalPaid)}</strong></div>
-      <div><span>Allocated share</span><strong>${value(report.totalShare)}</strong></div>
-      <div><span>Repayments sent</span><strong>${value(report.repaid)}</strong></div>
-      <div><span>Current outstanding</span><strong>${value(report.outstanding)}</strong></div>
-    </section>
     <section class="panel report-section">
       <h2>People</h2>
       <table aria-label="People"><thead><tr>

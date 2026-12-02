@@ -19,6 +19,23 @@ async function visible(locator) {
   await locator.waitFor({ state: 'visible', timeout: 8000 });
 }
 
+function reportRow(page, label) {
+  const summary = page.getByRole('region', { name: 'Totals summary', exact: true });
+  return summary.getByRole('group')
+    .filter({ has: page.getByText(label, { exact: true }) });
+}
+
+async function sharePercentage(page, percentage, scope) {
+  const share = reportRow(page, 'Your share');
+  await visible(share.getByText(percentage, { exact: true }));
+  assert.equal((await share.ariaSnapshot()).split(percentage).length - 1, 1);
+  const captionId = await share.getAttribute('aria-describedby');
+  assert.ok(captionId);
+  const caption = page.locator('#' + captionId);
+  await visible(caption);
+  assert.equal(await caption.textContent(), scope);
+}
+
 async function register(name, width = 1280, displayName = name, userAgent) {
   const context = await browser.newContext({
     userAgent, viewport: { width, height: 900 }, ignoreHTTPSErrors: scenario === 'sharing',
@@ -40,9 +57,23 @@ async function register(name, width = 1280, displayName = name, userAgent) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const email = name.toLowerCase() + suffix + '@test.invalid';
-  await page.goto(target);
+  await page.goto(target, { waitUntil: 'domcontentloaded' });
   await visible(page.getByRole('heading', { name: 'Sign in to Fairshare' }));
   await fit(page);
+  if (scenario === 'mobile-redesign' && await page.locator('html[data-sites]').count()) {
+    const { mockGoogle } = await import('../tests/support/sites-browser.mjs');
+    const { identity } = await import('../tests/support/sites-runtime.mjs');
+    await mockGoogle(context, new URL(target).origin, identity(displayName, suffix));
+    await page.getByRole('link', { name: 'Continue with Google' }).click();
+    await visible(page.getByRole('heading', { name: 'Finish your profile' }));
+    await fit(page);
+    await page.getByLabel('Display name').fill(displayName);
+    await page.getByLabel('UPI ID').fill(name.toLowerCase() + '@fictional');
+    await page.getByLabel('Phone number').fill('+1 (202) 555-0101');
+    await page.getByRole('button', { name: 'Save profile' }).click();
+    await visible(page.getByRole('heading', { name: 'Your groups' }));
+    return { page, email };
+  }
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
   await fit(page);
   await page.getByLabel('Display name').fill(displayName);
@@ -128,7 +159,7 @@ async function invite(owner, friend, name) {
   const field = owner.getByLabel('Invite link');
   await visible(field);
   const url = await field.inputValue();
-  await friend.goto(url);
+  await friend.goto(url, { waitUntil: 'domcontentloaded' });
   await visible(friend.getByRole('heading', { name: 'Group invitation' }));
   await fit(friend);
   await friend.getByRole('button', { name: 'Join group' }).click();
@@ -990,7 +1021,7 @@ async function expenseContextFlow() {
   assert.deepEqual((await ledger()).expenses, [first]);
 
   await page.getByRole('link', { name: 'Totals', exact: true }).click();
-  await visible(page.getByRole('region', { name: 'Spending summary' }).getByText('₹30.01', { exact: true }));
+  await visible(reportRow(page, 'Group spending').getByText('₹30.01', { exact: true }));
   await disclose(page, 'Breakdowns');
   const matching = page.getByRole('table', { name: 'Matching expenses' });
   assert.equal(await matching.getByRole('row').count(), 2);
@@ -1211,8 +1242,10 @@ async function expenseDraftRetryFlow() {
       await expenseDetails(alice, 'Dinner');
       await alice.getByRole('button', { name: 'Edit Dinner', exact: true }).click();
     }
-    await alice.route(path + '/expenses' + (edit ? '/' + expenseId : ''), async route => {
-      assert.equal(route.request().method(), edit ? 'PATCH' : 'POST');
+    const savePath = path + '/expenses' + (edit ? '/' + expenseId : '');
+    let failed;
+    await alice.route(savePath, async route => {
+      failed = route.request();
       await route.fulfill(edit ? { status: 401, json: { error: 'Sign in to continue.' } }
         : { status: 503, contentType: 'text/html', body: '<h1>Service unavailable</h1>' });
     }, { times: 1 });
@@ -1235,6 +1268,21 @@ async function expenseDraftRetryFlow() {
     }
     await fit(alice);
     assert.deepEqual((await ledger()).expenses, before);
+    assert.ok(failed);
+    const key = failed.headers()['idempotency-key'];
+    assert.ok(key);
+    assert.equal(failed.method(), edit ? 'PATCH' : 'POST');
+    assert.equal(await dialog.locator('form').getAttribute('data-key'), key);
+    await alice.route(savePath, async route => {
+      assert.equal(route.request().method(), failed.method());
+      assert.equal(route.request().headers()['idempotency-key'], key);
+      assert.deepEqual(route.request().postDataJSON(), failed.postDataJSON());
+      const response = await route.fetch();
+      assert.ok(response.ok());
+      assert.ok(await dialog.isVisible());
+      assert.equal(await dialog.getByLabel('Expense name').inputValue(), title);
+      await route.fulfill({ response });
+    }, { times: 1 });
     await save.click();
     await dialog.waitFor({ state: 'hidden' });
     await visible(alice.getByRole('list', { name: 'Expenses' }).getByText(title, { exact: true }));
@@ -1252,6 +1300,11 @@ async function expenseDraftRetryFlow() {
       edit ? { [ids.Alice]: 1302, [ids.Casey]: 901 } : { [ids.Alice]: 1201, [ids.Blaire]: 800 });
     await alice.setViewportSize({ width: 1280, height: 900 });
   }
+
+  await alice.getByRole('button', { name: 'Add expense', exact: true }).click();
+  assert.equal(await dialog.getByLabel('Expense name').inputValue(), '');
+  assert.equal(await dialog.getByLabel('Total amount').inputValue(), '');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   await expenseDetails(alice, 'Dinner corrected');
   await alice.getByRole('button', { name: 'Delete Dinner corrected', exact: true }).click();
@@ -1506,8 +1559,27 @@ async function reportingFlow() {
   await visible(people.getByText('Blaire', { exact: true }));
   await visible(people.getByText('100%', { exact: true }));
   assert.equal(await people.getByText('Alice', { exact: true }).count(), 0);
-  const totals = blaire.getByRole('region', { name: 'Report totals' });
-  await visible(totals.getByText('₹20.00', { exact: true }));
+  const paidAndShare = people.getByRole('row').filter({ has: blaire.getByRole('rowheader', { name: /^Blaire/ }) });
+  await visible(paidAndShare.getByRole('cell', { name: /^₹0\.00/ }));
+  await visible(paidAndShare.getByRole('cell', { name: /^₹20\.00/ }));
+  assert.equal(await blaire.getByRole('region', { name: 'Report totals' }).count(), 0);
+  const summary = blaire.getByRole('region', { name: 'Totals summary', exact: true });
+  const spendingScope = 'INR · All time · Full cost of matching expenses Blaire paid toward or shared · Category: Meals · Title contains “Lunch”';
+  await visible(summary.getByText(spendingScope, { exact: true }));
+  await visible(summary.getByText('INR · All time · Sent by Blaire', { exact: true }));
+  await visible(summary.getByText('INR · Current · Blaire', { exact: true }));
+  await sharePercentage(blaire, '100% of spending on matching expenses', spendingScope);
+  const primaryRows = ['Group spending', 'Recorded repayments', 'Amount owed'];
+  await blaire.setViewportSize({ width: 1280, height: 900 });
+  await fit(blaire);
+  const desktopRows = await Promise.all(primaryRows.map(label => reportRow(blaire, label).boundingBox()));
+  assert.ok(desktopRows.every(row => row.y === desktopRows[0].y));
+  assert.ok(desktopRows[0].x < desktopRows[1].x && desktopRows[1].x < desktopRows[2].x);
+  await blaire.setViewportSize({ width: 390, height: 900 });
+  await fit(blaire);
+  const mobileRows = await Promise.all(primaryRows.map(label => reportRow(blaire, label).boundingBox()));
+  assert.ok(mobileRows.every(row => row.x === mobileRows[0].x));
+  assert.ok(mobileRows[0].y < mobileRows[1].y && mobileRows[1].y < mobileRows[2].y);
   await visible(blaire.getByRole('table', { name: 'Categories' }).getByRole('rowheader', { name: 'Meals' }));
   assert.equal(await blaire.getByRole('table', { name: 'Months' }).locator('meter[value="2000"]').count(), 1);
   await blaire.getByLabel('From date').fill('2026-10-31');
@@ -1519,6 +1591,19 @@ async function reportingFlow() {
   await blaire.getByLabel('Search expenses').fill('No such expense');
   await blaire.getByRole('button', { name: 'Apply filters' }).click();
   await blaire.waitForURL(/No\+such\+expense/);
+  await blaire.locator('summary').filter({ hasText: /^Filters$/ }).click();
+  assert.ok(await blaire.getByLabel('Search expenses').isHidden());
+  const emptyShare = reportRow(blaire, 'Your share');
+  await visible(emptyShare.getByText('₹0.00', { exact: true }));
+  const sharedScope = 'INR · All time · Full cost of matching expenses Blaire paid toward or shared · Category: Meals · Title contains “No such expense”';
+  const caption = summary.getByText(sharedScope, { exact: true });
+  await visible(caption);
+  const captionId = await caption.getAttribute('id');
+  assert.ok(captionId);
+  assert.equal(await emptyShare.getAttribute('aria-describedby'), captionId);
+  assert.equal(await caption.count(), 1);
+  assert.equal(await emptyShare.locator('small').count(), 0);
+  assert.equal(await emptyShare.locator('.spending-ring').count(), 0);
   await disclose(blaire, 'Breakdowns');
   await visible(blaire.getByText('No matching expenses.').last());
   await blaire.goBack();
@@ -1539,6 +1624,125 @@ async function reportingFlow() {
   await alice.goto(url);
   await alice.getByText('Lunch', { exact: true }).first().waitFor();
   assert.equal(await alice.getByText('Lunch', { exact: true }).count(), 2);
+}
+
+async function reportSettlementTotalsFlow() {
+  const { page: alice } = await register('Alice');
+  const { page: blaire } = await register('Blaire', 390);
+  const url = await group(alice, 'Settlement report');
+  await invite(alice, blaire, 'Settlement report');
+  await expense(alice, { title: 'Cab', total: '100', category: 'Transit', date: '2026-10-12',
+    payer: { Alice: '100' }, mode: 'exact', participant: { Alice: '60', Blaire: '40' } });
+  await visible(alice.getByText('Cab', { exact: true }));
+  await blaire.goto(url);
+
+  async function openReport() {
+    await blaire.getByRole('link', { name: 'Totals', exact: true }).click();
+    await visible(blaire.getByRole('heading', { name: 'Totals' }));
+  }
+  async function total(label, amount, scope) {
+    const row = reportRow(blaire, label);
+    await visible(row.getByText(amount, { exact: true }));
+    await visible(row.getByText(scope, { exact: true }));
+    await visible(blaire.getByRole('region', { name: 'Totals summary', exact: true })
+      .getByRole('group', { name: label + ' ' + scope, exact: true }));
+  }
+
+  await openReport();
+  await total('Group spending', '₹100.00', 'INR · All time · All expenses');
+  await total('Recorded repayments', '₹0.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹40.00', 'INR · Current · Whole group');
+  await disclose(blaire, 'Breakdowns');
+  const people = blaire.getByRole('table', { name: 'People' });
+  const aliceTotals = people.getByRole('row').filter({ has: blaire.getByRole('rowheader', { name: /^Alice/ }) });
+  await visible(aliceTotals.getByRole('cell', { name: /^₹100\.00/ }));
+  await visible(aliceTotals.getByRole('cell', { name: /^₹60\.00/ }));
+  assert.equal(await blaire.getByRole('region', { name: 'Report totals' }).count(), 0);
+  for (const width of [390, 1280]) {
+    await blaire.setViewportSize({ width, height: 900 });
+    await fit(blaire);
+  }
+  await blaire.setViewportSize({ width: 390, height: 900 });
+  await backToGroup(blaire);
+  await settle(blaire);
+  await blaire.getByRole('button', { name: 'Record payment', exact: true }).click();
+  await disclose(blaire, 'Change details');
+  const confirm = blaire.getByRole('button', { name: 'Confirm payment', exact: true });
+  await blaire.getByLabel('Repayment amount').fill('0');
+  await confirm.click();
+  await visible(blaire.getByRole('alert').getByText('Enter a positive repayment amount.'));
+  await blaire.getByLabel('Repayment amount').fill('15');
+  await blaire.getByRole('dialog', { name: 'Confirm repayment' }).getByLabel(/^Date\b/).fill('2026-11-01');
+  await confirm.click();
+  await visible(blaire.getByText('Blaire paid Alice', { exact: true }));
+
+  await backToGroup(blaire);
+  await openReport();
+  await total('Group spending', '₹100.00', 'INR · All time · All expenses');
+  await total('Recorded repayments', '₹15.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹25.00', 'INR · Current · Whole group');
+  async function applyAndCloseFilters() {
+    const previousUrl = blaire.url();
+    await blaire.getByRole('button', { name: 'Apply filters' }).click();
+    await blaire.waitForURL(url => url.href !== previousUrl);
+    await blaire.locator('summary').filter({ hasText: /^Filters$/ }).click();
+    assert.ok(await blaire.getByLabel('Search expenses').isHidden());
+  }
+
+  await disclose(blaire, 'Filters');
+  await blaire.getByRole('combobox', { name: /^Category/ }).selectOption('Transit');
+  await applyAndCloseFilters();
+  await total('Group spending', '₹100.00', 'INR · All time · Category: Transit');
+  await total('Recorded repayments', '₹15.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹25.00', 'INR · Current · Whole group');
+  await sharePercentage(blaire, '40% of spending on matching expenses', 'INR · All time · Category: Transit');
+
+  await disclose(blaire, 'Filters');
+  await blaire.getByRole('combobox', { name: /^Category/ }).selectOption('');
+  await blaire.getByLabel('Search expenses').fill('Transit');
+  await applyAndCloseFilters();
+  await total('Group spending', '₹0.00', 'INR · All time · Title contains “Transit”');
+  await total('Recorded repayments', '₹15.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹25.00', 'INR · Current · Whole group');
+
+  await disclose(blaire, 'Filters');
+  await blaire.getByLabel('Search expenses').fill('Cab');
+  await blaire.getByRole('combobox', { name: /^Category/ }).selectOption('Transit');
+  await blaire.getByLabel('From date').fill('2026-10-01');
+  await blaire.getByLabel('To date').fill('2026-10-31');
+  await applyAndCloseFilters();
+  await total('Group spending', '₹100.00', 'INR · October 2026 · Category: Transit · Title contains “Cab”');
+  await total('Recorded repayments', '₹0.00', 'INR · October 2026 · Whole group');
+  await sharePercentage(blaire, '40% of spending on matching expenses',
+    'INR · October 2026 · Category: Transit · Title contains “Cab”');
+  await total('Outstanding debt', '₹25.00', 'INR · Current · Whole group');
+  await fit(blaire);
+  await blaire.setViewportSize({ width: 1280, height: 900 });
+  await fit(blaire);
+
+  await backToGroup(blaire);
+  await expense(blaire, { title: 'Museum', total: '8', payer: {}, participant: { Blaire: '' }, currency: 'USD' });
+  await visible(blaire.getByText('Museum', { exact: true }));
+  await openReport();
+  await total('Group spending', '₹100.00', 'INR · All time · All expenses');
+  await total('Recorded repayments', '₹15.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹25.00', 'INR · Current · Whole group');
+  const reportCurrency = blaire.getByRole('combobox', { name: 'Report currency', exact: true });
+  await reportCurrency.selectOption('USD');
+  await total('Group spending', '$8.00', 'USD · All time · All expenses');
+  await total('Recorded repayments', '$0.00', 'USD · All time · Whole group');
+  await total('Outstanding debt', '$0.00', 'USD · Current · Whole group');
+
+  await backToGroup(blaire);
+  await settle(blaire);
+  await blaire.getByRole('button', { name: 'Delete repayment' }).click();
+  await blaire.getByRole('button', { name: 'Confirm deletion' }).click();
+  await visible(blaire.getByText('Blaire pays Alice ₹40.00'));
+  await backToGroup(blaire);
+  await openReport();
+  await total('Group spending', '₹100.00', 'INR · All time · All expenses');
+  await total('Recorded repayments', '₹0.00', 'INR · All time · Whole group');
+  await total('Outstanding debt', '₹40.00', 'INR · Current · Whole group');
 }
 
 async function reportRouteModuleFlow() {
@@ -1574,7 +1778,7 @@ async function reportRouteModuleFlow() {
   await fit(blaire);
   await disclose(blaire, 'Filters');
   const [person] = await blaire.getByLabel('Person').selectOption({ label: 'Blaire' });
-  await blaire.getByLabel('Category').selectOption('Meals');
+  await blaire.getByRole('combobox', { name: /^Category/ }).selectOption('Meals');
   await blaire.getByLabel('Search expenses').fill('Market');
   await blaire.getByLabel('From date').fill('2026-10-31');
   await blaire.getByLabel('To date').fill('2026-10-01');
@@ -2431,10 +2635,15 @@ async function mobileCompleteFlow() {
     await blaire.getByRole('link', { name: 'Totals' }).click();
     await visible(blaire.getByRole('heading', { name: 'Totals' }));
     await disclose(blaire, 'Breakdowns');
-    const totals = blaire.getByRole('region', { name: 'Report totals' });
-    assert.equal(await totals.getByText('₹168.00', { exact: true }).count(), 2);
-    await visible(totals.getByText('₹6.00', { exact: true }));
-    await visible(totals.getByText('₹42.00', { exact: true }));
+    await visible(reportRow(blaire, 'Group spending').getByText('₹168.00', { exact: true }));
+    const people = blaire.getByRole('table', { name: 'People' });
+    const aliceRow = people.getByRole('row').filter({ has: blaire.getByRole('rowheader', { name: /^Alice/ }) });
+    const blaireRow = people.getByRole('row').filter({ has: blaire.getByRole('rowheader', { name: /^Blaire/ }) });
+    await visible(aliceRow.getByRole('cell', { name: /^₹168\.00/ }));
+    await visible(aliceRow.getByRole('cell', { name: /^₹120\.00/ }));
+    await visible(blaireRow.getByRole('cell', { name: /^₹48\.00/ }));
+    await visible(reportRow(blaire, 'Recorded repayments').getByText('₹6.00', { exact: true }));
+    await visible(reportRow(blaire, 'Outstanding debt').getByText('₹42.00', { exact: true }));
     const matching = blaire.getByRole('table', { name: 'Matching expenses' });
     assert.equal(await matching.getByRole('link').count(), 121);
     await fit(blaire);
@@ -2470,7 +2679,7 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
   }
   await alice.setViewportSize({ width: 390, height: 900 });
   const url = await group(alice, 'Coastal weekend');
-  await outsider.goto(url + '/balances');
+  await outsider.goto(url + '/balances', { waitUntil: 'domcontentloaded' });
   await visible(outsider.getByRole('alert').getByText('Join this group to view its expenses.'));
   await invite(alice, blaire, 'Coastal weekend');
   await invite(alice, casey, 'Coastal weekend');
@@ -2504,10 +2713,9 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
     await alice.getByRole('link', { name: 'Back to Coastal weekend' }).click();
     await alice.getByRole('link', { name: 'Totals', exact: true }).click();
     await visible(alice.getByRole('heading', { name: 'Totals' }));
-    await visible(alice.getByRole('img', { name: /50% of group spending/ }));
-    const summary = alice.getByRole('region', { name: 'Spending summary' });
-    await visible(summary.getByText('₹40.00', { exact: true }));
-    await visible(summary.getByText('₹20.00', { exact: true }));
+    await sharePercentage(alice, '50% of group spending', 'INR · All time · All expenses');
+    await visible(reportRow(alice, 'Group spending').getByText('₹40.00', { exact: true }));
+    await visible(reportRow(alice, 'Your share').getByText('₹20.00', { exact: true }));
     assert.ok(await alice.getByLabel('Search expenses').isHidden());
     await capture('totals');
     await alice.getByRole('link', { name: 'Back to Coastal weekend' }).click();
@@ -2531,7 +2739,11 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
   await alice.getByRole('button', { name: 'Cancel', exact: true }).click();
   assert.equal((await ledger()).repayments.length, 0);
   await alice.getByRole('button', { name: 'Record payment' }).click();
-  await alice.getByRole('button', { name: 'Confirm payment' }).click();
+  const [result] = await Promise.all([
+    alice.waitForResponse(response => response.url() === path + '/repayments' && response.request().method() === 'POST'),
+    alice.getByRole('button', { name: 'Confirm payment' }).click()
+  ]);
+  assert.equal(result.status(), 201, await result.text());
   await visible(alice.getByText('Everyone is settled up.'));
   assert.equal((await ledger()).repayments.length, 1);
   await alice.getByRole('button', { name: 'Delete repayment' }).click();
@@ -2543,7 +2755,7 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
   await alice.getByRole('button', { name: 'View history' }).click();
   await visible(alice.getByRole('dialog').getByText('Added · Market lunch'));
   await alice.getByRole('button', { name: 'Close', exact: true }).click();
-  await blaire.goto(url);
+  await blaire.goto(url, { waitUntil: 'domcontentloaded' });
   await expenseDetails(blaire, 'Market lunch');
   assert.equal(await blaire.getByRole('button', { name: 'Edit Market lunch' }).count(), 0);
   await blaire.getByRole('textbox', { name: 'Comment', exact: true }).fill('Lunch receipt is in the group chat.');
@@ -2585,6 +2797,7 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
   assert.equal((await outsider.request.get(receipt.href)).status(), 403);
 
   await invite(alice, outsider, 'Coastal weekend');
+  assert.deepEqual(await (await outsider.request.get(receipt.href)).body(), await readFile('tests/fixtures/blank-receipt.png'));
   await expense(alice, { title: 'Villa deposit', total: '21474836.47', payer: {}, participant: { [longName]: '' }, currency: 'USD' });
   await visible(alice.getByText('Villa deposit', { exact: true }));
   await alice.getByRole('link', { name: 'Balances', exact: true }).click();
@@ -2604,21 +2817,27 @@ async function mobileRedesignFlow(screenshots = process.env.FAIRSHARE_SCREENSHOT
   }
   await backToGroup(alice);
   await alice.getByRole('link', { name: 'Totals', exact: true }).click();
-  await alice.getByLabel('Spending currency').selectOption('USD');
-  await visible(alice.getByRole('region', { name: 'Spending summary' }).getByText(deposit, { exact: true }));
-  await alice.getByRole('link', { name: 'This month' }).click();
-  const previous = alice.getByRole('link', { name: 'Previous month' });
+  await alice.getByRole('combobox', { name: 'Report currency', exact: true }).selectOption('USD');
+  await visible(reportRow(alice, 'Group spending').getByText(deposit, { exact: true }));
+  await visible(reportRow(alice, 'Outstanding debt').getByText(deposit, { exact: true }));
+  await visible(reportRow(alice, 'Outstanding debt').getByText('USD · Current · Whole group', { exact: true }));
+  const reportPeriod = alice.getByRole('navigation', { name: 'Report period', exact: true });
+  await visible(reportPeriod);
+  assert.equal(await reportPeriod.getAttribute('aria-description'),
+    'Applies to spending and recorded repayments. Outstanding debt is current.');
+  await reportPeriod.getByRole('link', { name: 'This month' }).click();
+  const previous = reportPeriod.getByRole('link', { name: 'Previous month' });
   await visible(previous);
   const monthUrl = alice.url();
   await previous.click();
   await alice.getByRole('link', { name: 'Next month' }).click();
   await alice.waitForURL(monthUrl);
   await alice.getByRole('link', { name: 'All time' }).click();
-  await visible(alice.getByRole('region', { name: 'Spending summary' }).getByText(deposit, { exact: true }));
+  await visible(reportRow(alice, 'Group spending').getByText(deposit, { exact: true }));
 
   const avery = (await ledger()).members.find(member => member.name === 'Avery').id;
   for (let index = 0; index < 17; index++) {
-    const result = await alice.request.post(path + '/expenses', { data: {
+    const result = await alice.request.post(path + '/expenses', { headers: { origin: new URL(url).origin }, data: {
       title: 'Beach fare ' + (index + 1), date: '2026-10-18', mode: 'equal', total: 100,
       participants: [{ user: avery, amount: 1 }]
     } });
@@ -2695,7 +2914,7 @@ async function sleekUiFlow() {
   await visible(page.getByText('Rail tickets'));
   const guest = await browser.newPage();
   guest.setDefaultTimeout(8000);
-  await guest.goto(target);
+  await guest.goto(target, { waitUntil: 'domcontentloaded' });
   for (const width of [375, 390, 1280]) {
     await guest.setViewportSize({ width, height: 900 });
     await page.setViewportSize({ width, height: 900 });
@@ -2711,7 +2930,7 @@ async function sleekUiFlow() {
       ['settings', url + '/settings', 'Group settings'], ['account', '/account', 'Account'],
       ['activity', '/activity', 'Activity'], ['invite', inviteUrl, 'Group invitation']
     ]) {
-      await page.goto(new URL(href, target).href);
+      await page.goto(new URL(href, target).href, { waitUntil: 'domcontentloaded' });
       await visible(page.getByRole('heading', { name: heading, exact: true }));
       evidence.push(await capture(page, route, width));
       for (const link of await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link').all()) {
@@ -2720,7 +2939,7 @@ async function sleekUiFlow() {
       }
     }
 
-    await page.goto(url);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
     await visible(page.getByText('Rail tickets'));
     await expenseDetails(page, 'Rail tickets');
     await capture(page, 'expense-detail', width);
@@ -2757,7 +2976,7 @@ async function sleekUiFlow() {
     await page.setViewportSize({ width, height: 900 });
 
     await friend.setViewportSize({ width, height: 900 });
-    await friend.goto(url + '/settle');
+    await friend.goto(url + '/settle', { waitUntil: 'domcontentloaded' });
     await friend.getByRole('button', { name: 'Pay with UPI' }).click();
     await visible(friend.getByRole('dialog'));
     await capture(friend, 'payment', width);
@@ -2775,7 +2994,7 @@ async function sleekUiFlow() {
     await friend.keyboard.press('Escape');
     assert.equal((await (await friend.request.get(url.replace('/groups/', '/api/groups/'))).json()).repayments.length, 0);
   }
-  await page.goto(url);
+  await page.goto(url, { waitUntil: 'domcontentloaded' });
   await visible(page.getByText('Rail tickets'));
   assert.equal(await page.locator('#account-menu a svg[aria-hidden="true"]').count(), 3,
     'Each named navigation link uses a decorative SVG from the shared stroke set');
@@ -2859,6 +3078,7 @@ try {
     currency: currencyFlow,
     'expense-conversion-detail': () => currencyFlow(true),
     reporting: reportingFlow,
+    'report-settlement-totals': reportSettlementTotalsFlow,
     'report-route-module': reportRouteModuleFlow,
     mobile: mobileFlow,
     'mobile-complete': mobileCompleteFlow,

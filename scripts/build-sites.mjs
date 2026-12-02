@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { build } from 'esbuild';
@@ -15,6 +15,7 @@ async function add(path, file, mime = javascript, transform) {
 
 await add('/index.html', 'public/index.html', 'text/html; charset=utf-8',
   html => html.replace('<html lang="en">', '<html lang="en" data-sites>'));
+await add('/privacy', 'src/sites/privacy.html', 'text/html; charset=utf-8');
 await add('/style.css', 'public/style.css', 'text/css; charset=utf-8');
 const client = await build({ entryPoints: ['src/client.ts'], platform: 'browser', bundle: true, format: 'esm', write: false });
 assets['/client.js'] = [javascript, Buffer.from(client.outputFiles[0].contents).toString('base64')];
@@ -33,6 +34,7 @@ await Promise.all([
   add('/ocr/tesseract-core.LICENSE.txt', core + '/LICENSE', 'text/plain; charset=utf-8')
 ]);
 
+await rm('dist/server/tesseract.wasm', { force: true });
 await build({
   entryPoints: ['src/sites/index.ts'],
   outfile: 'dist/server/index.js',

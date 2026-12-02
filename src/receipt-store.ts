@@ -16,8 +16,8 @@ export function receiptStore(db: Database, scan: (image: Buffer) => Promise<unkn
         [group, creator, mime, image]);
       return { id: receipt.id, fields };
     },
-    async read(group, receipt, viewer) {
-      return (await db.query(visibleReceipt('r.mime, r.image'), [group, receipt, viewer])).rows[0] ?? null;
+    async read(client, group, receipt, viewer) {
+      return (await client.query(visibleReceipt('r.mime, r.image'), [group, receipt, viewer])).rows[0] ?? null;
     }
   };
 }
@@ -47,8 +47,8 @@ export function sitesReceipts(db: Database, bucket: ReceiptBucket): ReceiptStore
       }
       return { id, fields: null };
     },
-    async read(group, receipt, viewer) {
-      const { rows: [record] } = await db.query(visibleReceipt('r.mime'), [group, receipt, viewer]);
+    async read(client, group, receipt, viewer) {
+      const { rows: [record] } = await client.query(visibleReceipt('r.mime'), [group, receipt, viewer]);
       if (!record) return null;
       const file = await bucket.get(group + '/' + receipt);
       return file ? { mime: record.mime, image: Buffer.from(await new Response(file.body).arrayBuffer()) } : null;

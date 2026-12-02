@@ -1,6 +1,6 @@
 {
   "id": "fairshare-expense-draft-retry",
-  "title": "Retry failed expense saves without losing the draft",
+  "title": "Keep expense drafts and request keys until the server confirms the retry",
   "tags": ["fairshare"],
   "target": "any",
   "required": true,

@@ -107,11 +107,18 @@ function accountUpiHelp(id: string | null) {
 }
 
 function authPage(profile?: { name: string } | null) {
-  if (hostedAuth && !profile) {
-    const returnTo = encodeURIComponent(location.pathname + location.search);
+  const destination = new URL(location.href);
+  const recovery = destination.searchParams.get('sign-in');
+  if (hostedAuth && (!profile || recovery === 'canceled' || recovery === 'failed')) {
+    destination.searchParams.delete('sign-in');
+    const message = recovery === 'canceled' ? 'Google sign-in was canceled.'
+      : recovery === 'failed' ? 'Google sign-in didn’t finish.' : '';
+    const returnTo = encodeURIComponent(destination.pathname + destination.search + destination.hash);
     main.innerHTML = `<section class="auth"><div class="panel auth-panel">
       <h1>Sign in to Fairshare</h1>
+      ${message ? `<p role="status">${message}</p>` : ''}
       <a class="button primary" href="/api/auth/google?returnTo=${returnTo}">Continue with Google</a>
+      <footer><a href="/privacy">Privacy notice</a></footer>
     </div></section>`;
     return;
   }
@@ -204,22 +211,23 @@ function balancePicker(group: GroupDetails) {
     <select id="balance-currency">${currencyOptions(ledgerCurrency, currencies)}</select></label>` : '';
 }
 
-function groupPage(group: GroupDetails) {
+function groupPage(group: GroupDetails, refreshing: boolean) {
   const root = '/groups/' + group.id;
   const { balances, spending } = group.ledgers[ledgerCurrency];
   const balance = balances[account!.id] ?? 0;
   const members = group.members.filter(member => member.active).length;
   const name = (id: string) => memberName(group, id);
   feedAction.hidden = false;
-  main.innerHTML = `
+  const memberCount = `${members} ${members === 1 ? 'member' : 'members'}`;
+  const cover = `
     <section class="group-cover">
-      <div class="cover-controls">
-        <a href="/" data-nav class="back-link">${icon('back')} Groups</a>
-        ${group.role === 'admin' ? `<a href="${root}/settings" data-nav class="back-link">Group settings</a>` : ''}
-      </div>
+      ${group.role === 'admin' ? `<div class="cover-controls">
+        <a href="${root}/settings" data-nav class="back-link">Group settings</a>
+      </div>` : ''}
       <h1>${escape(group.name)}</h1>
-      <span class="member-chip">${members} ${members === 1 ? 'member' : 'members'}</span>
-    </section>
+      <span class="member-chip">${memberCount}</span>
+    </section>`;
+  const feed = `
     <section class="balance-summary" aria-label="Your balance">
       <div class="${balance < 0 ? 'debt' : balance > 0 ? 'credit' : ''}">
         ${balance ? `<span>${balance < 0 ? 'You owe' : 'You get back'}</span>
@@ -249,6 +257,16 @@ function groupPage(group: GroupDetails) {
         <button type="button" class="subtle" data-action="ledger-history">View ledger history</button>
       </details>
     </section>`;
+  const liveCover = refreshing && main.querySelector('.group-cover');
+  if (liveCover && Boolean(liveCover.querySelector('.cover-controls')) === (group.role === 'admin')) {
+    // A background update can land between pointer-down and pointer-up on Group settings.
+    liveCover.querySelector('h1')!.textContent = group.name;
+    liveCover.querySelector('.member-chip')!.textContent = memberCount;
+    while (liveCover.nextSibling) liveCover.nextSibling.remove();
+    liveCover.insertAdjacentHTML('afterend', feed);
+  } else {
+    main.innerHTML = cover + feed;
+  }
 }
 
 function balancePage(group: GroupDetails, settling: boolean) {
@@ -321,14 +339,14 @@ function groupSettings(group: GroupDetails) {
     </section>`;
 }
 
-function renderGroup(group: GroupDetails) {
+function renderGroup(group: GroupDetails, refreshing = false) {
   if (!group.ledgers[ledgerCurrency]) ledgerCurrency = group.currency;
   const view = location.pathname.split('/')[3];
   if (view === 'balances' || view === 'settle') balancePage(group, view === 'settle');
   else if (view === 'settings' && group.role === 'admin') groupSettings(group);
   else {
     if (view === 'settings') history.replaceState(null, '', '/groups/' + group.id);
-    groupPage(group);
+    groupPage(group, refreshing);
   }
 }
 
@@ -350,11 +368,11 @@ function fetchGroup(path: string) {
   return request<GroupDetails>(path.split('/').slice(0, 3).join('/') + '?' + query);
 }
 
-function showGroup(group: GroupDetails) {
+function showGroup(group: GroupDetails, refreshing = false) {
   expensePage = group.pages.expenses.current;
   repaymentPage = group.pages.repayments.current;
   currentGroup = group;
-  renderGroup(group);
+  renderGroup(group, refreshing);
 }
 
 async function refreshGroup() {
@@ -367,7 +385,7 @@ async function refreshGroup() {
   const forms = Array.from(main.querySelectorAll<HTMLFormElement>(
     'details[open] > .expense-details form[data-form="comment"], form[data-form="rename-group"]'));
   const disclosures = Array.from(main.querySelectorAll<HTMLDetailsElement>('details[id][open]'));
-  showGroup(group);
+  showGroup(group, true);
   for (const details of disclosures) {
     const updated = document.getElementById(details.id) as HTMLDetailsElement | null;
     if (updated) updated.open = true;

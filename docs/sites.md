@@ -7,10 +7,12 @@ Run the following from a clean checkout with Node 22.18 or newer and the reposit
 ```sh
 npm ci
 npm run build
-npm run test:affected -- tests/fairshare-sites-runtime.test.ts e2e/fairshare-sites-parity.test.mjs
+npm run test:affected -- tests/fairshare-sites-runtime.test.ts e2e/fairshare-sites-parity.test.mjs e2e/fairshare-mobile-redesign.test.mjs
 ```
 
 The tests start the built `dist/server/index.js` in workerd with fresh D1 and R2 storage. They use signed test identities and exercise the browser at phone and desktop widths. `npm start` still runs the local rollback app. A clean publication checkout can use `npm run build:sites` to build just the Worker artifact and its commit stamp.
+
+The two Mainworks browser cases target the `fairshare-sites` application and check its `/healthz` commit against the checkout. The parity case runs twice against the same Worker data and checks the commit again after each Worker restart. Each run uses distinct mock Google accounts and counts receipts only for the group it created. The single-target serve pass starts a companion Worker from the same build alongside the local app.
 
 ## Personal Sites publication
 
@@ -31,11 +33,17 @@ Google OIDC uses authorization code exchange, state, nonce, PKCE and an RS256 si
 
 D1 runs each financial write batch atomically, including idempotency and history. A database revision guards the reads used to plan a batch. A concurrent change makes that batch retry from fresh reads. A failed statement rolls back the whole batch.
 
+## Hosted API writes
+
+Authenticated hosted API writes, including expense, repayment, import and receipt writes, require an `Origin` header matching the exact HTTPS Site origin. For example, send `Origin: https://fairshare.example` when calling that origin. The local API accepts writes without this header.
+
 ## Receipts
 
-The hosted browser runs the same Tesseract English model and receipt parser as the local app. The browser gets the OCR engine and model from the same Site. It uploads the selected image only to Fairshare for private R2 storage. Hosted receipt uploads return the attachment ID and OCR results appear in the expense editor. The local API also returns its server-side OCR fields. The hosted upload API does not supply extracted fields to non-browser clients. The ledger keeps manual correction and manual entry for unreadable receipts. The existing receipt benchmark is exercised through the hosted editor against the local parser.
+The local and hosted upload APIs accept up to 7,000,000 base64 characters, which can carry 5,250,000 image bytes. The browser file picker keeps its existing 5,000,000-byte limit.
 
-A workerd probe of Node Tesseract's thread runtime returned `Error: The Worker method is not implemented` when constructing a `node:worker_threads` worker. Browser OCR avoids spending the Worker's CPU and memory on image recognition. A resource limit or deployment behavior specific to the personal Site still needs the native publication smoke test.
+Fairshare scans PNG and JPEG receipts with the same English Tesseract model and field parser in both runtimes. The hosted expense editor runs OCR in the browser with assets served by Fairshare. The Worker stores the image privately in R2 and returns its attachment ID. The hosted upload response has null OCR fields. The local upload API continues to return fields from its server-side scan.
+
+The browser parity case compares the populated title, date, total, tax, tip, discount and line items with the local OCR baseline. Members can correct the fields or enter them manually when a scan cannot read the receipt.
 
 ## Legacy accounts and storage
 

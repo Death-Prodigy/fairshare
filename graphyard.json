@@ -20,7 +20,15 @@
         "kind": "node",
         "directory": ".",
         "build": "npm run build",
-        "start": "if [ ! -f dist/local.js ] || [ ! -f dist/build-sha ]; then npm run build || exit; fi; FAIRSHARE_DB_PORT=0 exec node dist/local.js",
+        "start": "if [ -f dist/server/index.js ] && [ -z \"$GRAPHYARD_E2E_TOKEN\" ]; then exec node tests/support/serve-sites.mjs --with-local; fi; if [ ! -f dist/local.js ] || [ ! -f dist/build-sha ]; then npm run build:local || exit; fi; FAIRSHARE_DB_PORT=0 exec node dist/local.js",
+        "versionPath": "/healthz"
+      },
+      {
+        "id": "fairshare-sites",
+        "kind": "node",
+        "directory": ".",
+        "build": "npm run build",
+        "start": "exec node tests/support/serve-sites.mjs",
         "versionPath": "/healthz"
       }
     ],
@@ -42,7 +50,7 @@
       "fairshare-phone-first": "fairshare",
       "fairshare-signup-upi": "fairshare",
       "fairshare-mobile": "fairshare",
-      "fairshare-mobile-redesign": "fairshare",
+      "fairshare-mobile-redesign": "fairshare-sites",
       "fairshare-sleek-ui": "fairshare",
       "fairshare-roles": "fairshare",
       "fairshare-member-removal-balance": "fairshare",
@@ -53,6 +61,7 @@
       "fairshare-currency-conversion": "fairshare",
       "fairshare-expense-conversion-detail": "fairshare",
       "fairshare-reporting": "fairshare",
+      "fairshare-report-settlement-totals": "fairshare",
       "fairshare-report-route-module": "fairshare",
       "fairshare-mobile-complete": "fairshare",
       "fairshare-complete": "fairshare",
@@ -62,12 +71,13 @@
       "fairshare-receipt-benchmark": "fairshare",
       "fairshare-receipt-correction-tally": "fairshare",
       "fairshare-sharing": "fairshare",
-      "fairshare-sites-parity": "fairshare"
+      "fairshare-sites-parity": "fairshare-sites",
+      "fairshare-privacy-notice": "fairshare-sites"
     }
   },
   "e2e": {
     "serve": {
-      "command": "npm run build && FAIRSHARE_DB_PORT=0 exec node dist/local.js",
+      "command": "npm run build && exec node tests/support/serve-sites.mjs --with-local",
       "url": "http://127.0.0.1:43911/healthz",
       "readySeconds": 60
     }

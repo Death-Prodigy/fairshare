@@ -1,6 +1,6 @@
 {
   "id": "fairshare-reporting",
-  "title": "Render reports through the extracted view, filter and import CSV",
+  "title": "Filter and export reports, import CSV, and track repayment reversals",
   "tags": [
     "fairshare"
   ],
@@ -10,6 +10,11 @@
     {
       "kind": "command",
       "run": "node e2e/browser.mjs reporting",
+      "timeoutSeconds": 90
+    },
+    {
+      "kind": "command",
+      "run": "node e2e/browser.mjs report-settlement-totals",
       "timeoutSeconds": 90
     }
   ]

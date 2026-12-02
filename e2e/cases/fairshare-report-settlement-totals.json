@@ -1,0 +1,14 @@
+{
+  "id": "fairshare-report-settlement-totals",
+  "title": "Explain report totals after a partial repayment",
+  "tags": ["fairshare"],
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-report-settlement-totals.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

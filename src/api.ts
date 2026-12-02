@@ -19,7 +19,7 @@ const groupProjection = 'g.id, g.name, g.currency, g.default_split AS "defaultSp
 
 export type ReceiptStore = {
   upload(group: string, creator: string, mime: string, bytes: Buffer): Promise<{ id: string; fields: unknown }>;
-  read(group: string, receipt: string, viewer: string): Promise<{ mime: string; image: Buffer } | null>;
+  read(client: Query, group: string, receipt: string, viewer: string): Promise<{ mime: string; image: Buffer } | null>;
 };
 
 export function api(db: Database, receipts: ReceiptStore, signIn = registerPasswordRoutes, rateUrl?: string) {
@@ -75,9 +75,10 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
     next();
   });
 
-  function readLedger(group: { id: string; currency: string }, includeComments = false) {
+  function readLedger(group: { id: string; currency: string }, user: string, includeComments = false) {
     return transaction(db, async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      await requireActiveGroupMember(client, group.id, user);
       const { rows: members } = await client.query(
         `SELECT a.id, a.name, m.role, m.active FROM memberships m JOIN accounts a ON a.id = m.account_id
          WHERE m.group_id = $1 ORDER BY lower(a.name), a.id`, [group.id]
@@ -143,7 +144,7 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
       expensePage: z.coerce.number().int().positive().optional(),
       repaymentPage: z.coerce.number().int().positive().optional(), entry: id.optional()
     }), req.query);
-    const details = await readLedger(group, true);
+    const details = await readLedger(group, res.locals.user.id, true);
     const size = 20;
     const entryIndex = entry ? details.expenses.findIndex(expense => expense.id === entry) : -1;
     function paginate<T>(rows: T[], page?: number) {
@@ -220,7 +221,6 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
       image: z.string().max(7_000_000).regex(/^[A-Za-z0-9+/]+={0,2}$/)
     }), req.body);
     const bytes = Buffer.from(image, 'base64');
-    if (bytes.length > 5_000_000) throw new RequestError(413, 'Choose a PNG or JPEG up to 5 MB.');
     const signature = mime === 'image/png' ? '89504e470d0a1a0a' : 'ffd8ff';
     if (!bytes.toString('hex', 0, signature.length / 2).startsWith(signature)) {
       throw new RequestError(400, 'Choose a PNG or JPEG receipt.');
@@ -229,7 +229,9 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
   });
 
   router.get('/groups/:group/receipts/:receipt', async (req, res) => {
-    const receipt = await receipts.read(res.locals.group.id, parse(id, req.params.receipt), res.locals.user.id);
+    const receiptId = parse(id, req.params.receipt);
+    const receipt = await groupTransaction(res, client =>
+      receipts.read(client, res.locals.group.id, receiptId, res.locals.user.id));
     if (!receipt) throw new RequestError(404, 'Open the receipt from its expense.');
     res.type(receipt.mime).send(receipt.image);
   });
@@ -239,9 +241,9 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
     const { text, mentions } = parse(z.object({ text: z.string().trim().min(1).max(2000), mentions: z.array(id) }), req.body);
     const user = res.locals.user.id;
     const groupId = res.locals.group.id;
-    await requireMembers(groupId, mentions);
     const targets = [...new Set(mentions)].filter(account => account !== user);
-    const comment = await transaction(db, async client => {
+    const comment = await groupTransaction(res, async client => {
+      await requireMembers(groupId, mentions, [], client);
       const { rows: [expense] } = await client.query(
         'SELECT id FROM expenses WHERE group_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE', [groupId, entry]);
       if (!expense) throw new RequestError(404, 'Refresh the group to see its current expenses.');
@@ -340,11 +342,28 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
     if (rowCount !== distinct.length) throw new RequestError(400, 'Choose people who are in this group.');
   }
 
+  async function requireActiveGroupMember(client: Query, groupId: string, user: string) {
+    // A D1 retry must authorize against the same revision as its data.
+    if (client.dialect !== 'sqlite') return;
+    const { rowCount } = await client.query(
+      'SELECT 1 FROM memberships WHERE group_id = $1 AND account_id = $2 AND active',
+      [groupId, user]
+    );
+    if (!rowCount) throw new RequestError(403, 'Join this group to view its expenses.');
+  }
+
+  function groupTransaction<T>(res: Response, work: (client: Query) => Promise<T>) {
+    return transaction(db, async client => {
+      await requireActiveGroupMember(client, res.locals.group.id, res.locals.user.id);
+      return work(client);
+    });
+  }
+
   async function retryWrite<T>(req: Request, res: Response, work: (client: Query) => Promise<T>) {
     const header = req.get('idempotency-key');
-    return transaction(db, async client => {
+    const user = res.locals.user.id;
+    return groupTransaction(res, async client => {
       if (!header) return work(client);
-      const user = res.locals.user.id;
       const key = parse(id, header);
       const fingerprint = createHash('sha256').update(JSON.stringify([req.method, req.path, req.body])).digest('hex');
       const claim = 'INSERT INTO write_requests (account_id, request_key, fingerprint) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING';
@@ -368,8 +387,16 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
     });
   }
 
-  const { validateExpenseDraft, writeExpense } = registerExpenseRoutes(router, db, {
-    requireMembers, lockGroup, retryWrite, ownedEntry
+  async function defaultCurrency(client: Query, group: { id: string; currency: string }) {
+    if (client.dialect !== 'sqlite') return group.currency;
+    const { rows: [current] } = await client.query<{ currency: string }>(
+      'SELECT currency FROM groups WHERE id = $1', [group.id]
+    );
+    return current.currency;
+  }
+
+  const { validateExpenseDraft, writeExpense } = registerExpenseRoutes(router, {
+    requireMembers, lockGroup, groupTransaction, retryWrite, ownedEntry, defaultCurrency
   });
 
   async function previewImport(query: Query, group: { id: string }, user: string, csv: string) {
@@ -406,7 +433,8 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
 
   router.post('/groups/:group/imports/preview', async (req, res) => {
     const { csv } = parse(importData, req.body);
-    const { drafts, errors } = await previewImport(db, res.locals.group, res.locals.user.id, csv);
+    const { drafts, errors } = await groupTransaction(res, client =>
+      previewImport(client, res.locals.group, res.locals.user.id, csv));
     res.json({ errors, rows: drafts.map(({ date, title, category, currency, total }) => ({ date, title, category, currency, total })) });
   });
 
@@ -427,7 +455,7 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
     const today = new Date().toISOString().slice(0, 10);
     const { through = today } = parse(z.object({ through: date.optional() }), req.body);
     if (through > today) throw new RequestError(400, 'Choose today or an earlier date.');
-    const count = await transaction(db, async client => {
+    const count = await groupTransaction(res, async client => {
       await lockGroup(client, res.locals.group.id);
       const { rows: schedules } = await client.query(
         `SELECT r.expense_id, r.next_occurrence, r.cadence, r.anchor FROM recurring_expenses r JOIN expenses e ON e.id = r.expense_id
@@ -468,25 +496,25 @@ export function api(db: Database, receipts: ReceiptStore, signIn = registerPassw
 
   router.get('/groups/:group/history', async (req, res) => {
     const { page = 1 } = parse(z.object({ page: z.coerce.number().int().positive().max(2_147_483_647).optional() }), req.query);
-    const { rows } = await db.query(
+    const { rows } = await groupTransaction(res, client => client.query(
       `SELECT h.revision, h.action, h.snapshot - 'group_id' AS snapshot, h.changed_at AS "changedAt"
        FROM expense_history h JOIN expenses e ON e.id = h.expense_id
        WHERE e.group_id = $1 ORDER BY h.changed_at DESC, e.id, h.revision DESC LIMIT 21 OFFSET $2`,
       [res.locals.group.id, (page - 1) * 20]
-    );
+    ));
     res.json({ entries: rows.slice(0, 20), more: rows.length > 20 });
   });
 
   router.get('/groups/:group/expenses/:entry/history', async (req, res) => {
-    const { rows } = await db.query(
+    const { rows } = await groupTransaction(res, client => client.query(
       `SELECT h.revision, h.action, h.snapshot - 'group_id' AS snapshot, h.changed_at AS "changedAt"
        FROM expense_history h JOIN expenses e ON e.id = h.expense_id
        WHERE e.id = $1 AND e.group_id = $2 ORDER BY h.revision`, [parse(id, req.params.entry), res.locals.group.id]
-    );
+    ));
     res.json(rows);
   });
 
-  registerSettlementRoutes(router, db, { requireMembers, retryWrite, ownedEntry });
+  registerSettlementRoutes(router, { requireMembers, groupTransaction, retryWrite, ownedEntry, defaultCurrency });
 
   async function ownedEntry(table: 'expenses' | 'repayments', value: string, res: Response, noun: string) {
     const entryId = parse(id, value);

@@ -409,16 +409,17 @@ test('integration:fairshare-backup-restore restores an uneven expense and partia
   const sourceDirectory = directory;
   const destination = await mkdtemp(join(tmpdir(), 'fairshare-restore-'));
   const archive = join(destination, 'backup.json');
-  async function command(action) {
+  async function command(action, env = {}) {
     const { execFile } = await import('node:child_process');
     const { promisify } = await import('node:util');
     return promisify(execFile)(process.execPath, ['dist/local.js', action, archive], { timeout: 3000, env: {
-      ...process.env, FAIRSHARE_DATA_DIR: directory, FAIRSHARE_DB_PORT: String(pgPort)
+      ...process.env, FAIRSHARE_DATA_DIR: directory, FAIRSHARE_DB_PORT: String(pgPort), ...env
     } });
   }
-  await stop();
   try {
-    await command('backup');
+    // Back up the running isolated PostgreSQL instead of booting and stopping another one.
+    await command('backup', { FAIRSHARE_DATABASE_URL: databaseUrl });
+    await stop();
     directory = join(destination, 'restored');
     await command('restore');
     await assert.rejects(command('restore'), /empty/i);

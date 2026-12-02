@@ -4,7 +4,7 @@ import { expensesCsv, matchingExpenses, spendingReport, type Filters } from './r
 import { RequestError } from './request-error.js';
 import { currency, date, id, label, parse } from './request-validation.js';
 
-type ReadLedger = (group: { id: string; currency: string }) => Promise<{
+type ReadLedger = (group: { id: string; currency: string }, user: string) => Promise<{
   members: Parameters<typeof spendingReport>[2];
   expenses: Parameters<typeof spendingReport>[0];
   repayments: Parameters<typeof spendingReport>[1];
@@ -22,7 +22,7 @@ export function registerReportRoutes(router: Router, readLedger: ReadLedger) {
     const requested = parse(reportFilters, req.query);
     const filters: Filters = { ...requested, currency: requested.currency ?? group.currency };
     if (filters.from && filters.to && filters.from > filters.to) throw new RequestError(400, 'Choose an end date on or after the start date.');
-    const details = await readLedger(group);
+    const details = await readLedger(group, res.locals.user.id);
     if (filters.person && !details.members.some(member => member.id === filters.person)) {
       throw new RequestError(400, 'Choose a person from this group.');
     }

@@ -49,6 +49,7 @@ export async function start(databaseUrl?: string) {
       app.get('/' + module + '.js', (_req, res) => res.sendFile(module + '.js', { root: clientDir }));
     }
     app.get('/expense-client.js', (_req, res) => res.sendFile('expense-client.js', { root: clientDir }));
+    app.get('/expense-request.js', (_req, res) => res.sendFile('expense-request.js', { root: clientDir }));
     app.get('/expense-view.js', (_req, res) => res.sendFile('expense-view.js', { root: clientDir }));
     app.get('/receipt-fields.js', (_req, res) => res.sendFile('receipt-fields.js', { root: clientDir }));
     app.get('/expense-split-view.js', (_req, res) => res.sendFile('expense-split-view.js', { root: clientDir }));

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,25 +23,56 @@ test('integration:fairshare-sites-runtime serves its Worker and rejects unsigned
   await site.api('POST', '/login', { body: { email: 'test@example.com', password: 'fixture-only' }, status: 404 });
   await site.api('POST', '/register', { body: {}, status: 404 });
 
+  async function rejected(response, location = '/?sign-in=failed') {
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), location);
+    assert.equal(response.headers.getSetCookie().some(cookie => cookie.startsWith('fairshare_session=')), false);
+  }
+
   for (const bad of [
     { issuer: 'https://other.example' }, { aud: 'different-client' }, { expired: true }, { wrongSignature: true },
     { claims: { nonce: 'different-nonce' } }, { claims: { email_verified: false } }
   ]) {
     const { callback, flow } = await site.begin({ ...identity('Rejected Member'), ...bad });
-    assert.equal((await site.dispatch(callback, { headers: { cookie: flow } })).status, 400);
-    assert.equal((await site.dispatch(callback, { headers: { cookie: flow } })).status, 400);
+    await rejected(await site.dispatch(callback, { headers: { cookie: flow } }));
+    await rejected(await site.dispatch(callback, { headers: { cookie: flow } }));
   }
 
   const owner = identity('Trip Owner');
+  const cancel = await site.begin(owner, '/invite/receipt-trip?source=share');
+  cancel.callback.searchParams.delete('code');
+  cancel.callback.searchParams.set('error', 'access_denied');
+  await rejected(await site.dispatch(cancel.callback));
+  const canceled = await site.dispatch(cancel.callback, { headers: { cookie: cancel.flow } });
+  assert.equal(canceled.status, 303);
+  assert.equal(canceled.headers.get('location'), '/invite/receipt-trip?source=share&sign-in=canceled');
+  await rejected(await site.dispatch(cancel.callback, { headers: { cookie: cancel.flow } }));
+  const invite = '/invite/receipt-trip?source=share';
+  const failed = await site.begin({ ...owner, wrongSignature: true }, invite);
+  await rejected(await site.dispatch(failed.callback, { headers: { cookie: failed.flow } }), invite + '&sign-in=failed');
+  const expired = await site.begin(owner, invite);
+  const database = await site.getDatabase();
+  await database.prepare("UPDATE oauth_flows SET expires_at = '2000-01-01T00:00:00.000Z' WHERE return_path = ?")
+    .bind(invite).run();
+  await rejected(await site.dispatch(expired.callback, { headers: { cookie: expired.flow } }));
+  for (const error of [undefined, 'temporarily_unavailable', 'access_denied']) {
+    const malicious = await site.begin({ ...owner, wrongSignature: true }, '/invite/..//external.example');
+    if (error) {
+      malicious.callback.searchParams.delete('code');
+      malicious.callback.searchParams.set('error', error);
+    }
+    await rejected(await site.dispatch(malicious.callback, { headers: { cookie: malicious.flow } }),
+      '/?sign-in=' + (error === 'access_denied' ? 'canceled' : 'failed'));
+  }
   const { callback, flow } = await site.begin(owner, '//external.example');
-  assert.equal((await site.dispatch(callback)).status, 400);
+  await rejected(await site.dispatch(callback));
   const state = new URL(callback);
   state.searchParams.set('state', 'wrong');
-  assert.equal((await site.dispatch(state, { headers: { cookie: flow } })).status, 400);
+  await rejected(await site.dispatch(state, { headers: { cookie: flow } }));
   const auth = await site.dispatch(callback, { headers: { cookie: flow } });
   assert.equal(auth.status, 303, await auth.text());
   assert.equal(auth.headers.get('location'), '/');
-  assert.equal((await site.dispatch(callback, { headers: { cookie: flow } })).status, 400);
+  await rejected(await site.dispatch(callback, { headers: { cookie: flow } }));
   const pending = cookies(auth.headers, '__Secure-fairshare-profile');
   await site.api('GET', '/me', { cookie: pending, status: 401 });
   await site.api('POST', '/auth/profile', { cookie: pending, body: { name: owner.name }, status: 400 });
@@ -75,7 +107,13 @@ test('integration:fairshare-sites-runtime serves its Worker and rejects unsigned
 
 test('integration:fairshare-sites-runtime persists full ledger writes, conversion, recurring entries and reversals', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'fairshare-sites-ledger-'));
-  const site = await sitesRuntime(directory);
+  const site = await sitesRuntime(directory, {
+    async beforeBatch(statements) {
+      if (statements.some(sql => sql.startsWith('INSERT INTO accounts'))) {
+        await site.begin(identity('Other visitor'));
+      }
+    }
+  });
   try {
     const { api, register } = site;
     const [owner, friend, third, outsider] = await Promise.all([
@@ -229,6 +267,15 @@ test('integration:fairshare-sites-runtime persists full ledger writes, conversio
     });
     assert.equal((await bucket.list()).objects.length, files);
     await database.prepare('DROP TRIGGER proof_abort_receipt').run();
+    const blank = await readFile('tests/fixtures/blank-receipt.png');
+    const [scanned, unreadable] = await Promise.all([receipt, blank].map(image =>
+      api('POST', path + '/receipts', {
+        ...owner, body: { mime: 'image/png', image: image.toString('base64') }, status: 201
+      })));
+    assert.notEqual(scanned.data.id, unreadable.data.id);
+    for (const [upload, bytes] of [[scanned, receipt], [unreadable, blank]] as const) {
+      assert.deepEqual((await api('GET', path + '/receipts/' + upload.data.id, owner)).data, bytes);
+    }
     await api('DELETE', path + '/members/' + friend.id, owner);
     await api('GET', path, { ...friend, status: 403 });
     await api('POST', '/join', { ...friend, body: invite, status: 404 });
@@ -239,5 +286,339 @@ test('integration:fairshare-sites-runtime persists full ledger writes, conversio
   } finally {
     await site.close();
     await rm(directory, { recursive: true });
+  }
+});
+
+test('integration:fairshare-sites-runtime denies an in-flight repayment after its creator is removed', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fairshare-repayment-race-'));
+  const reachedBatch = Promise.withResolvers<void>();
+  const resumeBatch = Promise.withResolvers<void>();
+  let batches = 0;
+  const site = await sitesRuntime(directory, { async beforeBatch(queries: string[]) {
+    if (!queries.some(sql => sql?.startsWith('INSERT INTO repayments'))) return;
+    if (++batches !== 1) return;
+    reachedBatch.resolve();
+    await resumeBatch.promise;
+  } });
+
+  try {
+    const { api, register } = site;
+    const [owner, member] = await Promise.all([register(identity('Owner')), register(identity('Member'))]);
+    const { data: group } = await api('POST', '/groups', { ...owner, body: { name: 'Repayment race' }, status: 201 });
+    const path = '/groups/' + group.id;
+    const { data: invite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+    await api('POST', '/join', { ...member, body: invite });
+    await api('POST', path + '/expenses', { ...owner, status: 201, body: {
+      title: 'Shared lunch', date: '2024-03-01', total: 600, mode: 'equal',
+      payers: [{ user: owner.id, amount: 600 }],
+      participants: [owner, member].map(person => ({ user: person.id, amount: 0 }))
+    } });
+    const { data: before } = await api('GET', path, owner);
+    assert.equal(before.balances[member.id], -300);
+    const key = randomUUID();
+    const body = { from: member.id, to: owner.id, amount: 100, date: '2024-03-02' };
+    const repayment = api('POST', path + '/repayments', { ...member, key, body, status: 403 });
+
+    try {
+      await Promise.race([reachedBatch.promise, repayment]);
+      await api('DELETE', path + '/members/' + member.id, owner);
+    } finally {
+      resumeBatch.resolve();
+      await repayment;
+    }
+
+    assert.equal(batches, 1, 'the retry did not stage a repayment after removal');
+    const { data: after } = await api('GET', path, owner);
+    assert.deepEqual(after.repayments, before.repayments);
+    assert.deepEqual(after.balances, before.balances);
+    const database = await site.getDatabase();
+    assert.deepEqual((await database.prepare('SELECT request_key FROM write_requests WHERE request_key = ?').bind(key).all()).results, []);
+
+    // An active member can still record a repayment for a departed participant.
+    const { data: recorded } = await api('POST', path + '/repayments', { ...owner, body, status: 201 });
+    assert.equal((await api('GET', path, owner)).data.balances[member.id], -200);
+    await api('DELETE', path + '/repayments/' + recorded.id, owner);
+    assert.deepEqual((await api('GET', path, owner)).data.balances, before.balances);
+  } finally {
+    await site.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('integration:fairshare-sites-runtime rejects revoked comment, recurring and delete writes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fairshare-membership-races-'));
+  let pause: { prefix: string; batches: number; reached: () => void; resume: Promise<void> } | undefined;
+  const site = await sitesRuntime(directory, { async beforeBatch(queries: string[]) {
+    const gate = pause;
+    if (!gate || !queries.some(sql => sql?.startsWith(gate.prefix))) return;
+    if (++gate.batches === 1) {
+      gate.reached();
+      await gate.resume;
+    }
+  } });
+
+  try {
+    const { api, register } = site;
+    const [owner, member] = await Promise.all([register(identity('Owner')), register(identity('Member'))]);
+    const expenseDraft = (payer: string) => ({
+      title: 'Shared lunch', date: '2024-03-01', total: 600, mode: 'equal',
+      payers: [{ user: payer, amount: 600 }],
+      participants: [{ user: payer, amount: 0 }]
+    });
+    for (const scenario of [
+      { name: 'comment', prefix: 'INSERT INTO comments' },
+      { name: 'mention', prefix: 'INSERT INTO comments' },
+      { name: 'recurring', prefix: 'UPDATE recurring_expenses SET next_occurrence' },
+      { name: 'expense', prefix: 'UPDATE expenses SET deleted_at' },
+      { name: 'repayment', prefix: 'UPDATE repayments SET deleted_at' }
+    ]) {
+      const { data: group } = await api('POST', '/groups', { ...owner, body: { name: scenario.name }, status: 201 });
+      const path = '/groups/' + group.id;
+      const { data: invite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+      await api('POST', '/join', { ...member, body: invite });
+      const creator = scenario.name === 'recurring' ? owner : member;
+      const { data: expense } = await api('POST', path + '/expenses', { ...creator, status: 201,
+        body: { ...expenseDraft(creator.id), ...(scenario.name === 'recurring' ? { repeat: 'weekly' } : {}) } });
+      const { data: payment } = await api('POST', path + '/repayments', { ...member, status: 201,
+        body: { from: member.id, to: owner.id, amount: 100, date: '2024-03-02' } });
+      const expensePath = path + '/expenses/' + expense.id;
+      const paymentPath = path + '/repayments/' + payment.id;
+      const comment = { text: 'Please check this', mentions: [owner.id] };
+      const through = { through: '2024-03-08' };
+      const { data: before } = await api('GET', path, owner);
+      const database = await site.getDatabase();
+      const schedule = () => database.prepare('SELECT next_occurrence FROM recurring_expenses WHERE expense_id = ?')
+        .bind(expense.id).all().then(result => result.results);
+      const beforeSchedule = await schedule();
+      const notifications = () => database.prepare('SELECT id FROM notifications ORDER BY id').all().then(result => result.results);
+      const beforeNotifications = await notifications();
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      pause = { prefix: scenario.prefix, batches: 0, reached: reached.resolve, resume: resume.promise };
+      const pending = scenario.name === 'comment' ? api('POST', expensePath + '/comments', { ...member, body: comment, status: 403 })
+        : scenario.name === 'mention' ? api('POST', expensePath + '/comments', {
+          ...owner, body: { ...comment, mentions: [member.id] }, status: 400
+        })
+        : scenario.name === 'recurring' ? api('POST', path + '/recurring/run', { ...member, body: through, status: 403 })
+        : api('DELETE', scenario.name === 'expense' ? expensePath : paymentPath, { ...member, status: 403 });
+      try {
+        await Promise.race([reached.promise, pending]);
+        await api('DELETE', path + '/members/' + member.id, owner);
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+      assert.equal(pause.batches, 1, scenario.name + ' did not stage a write on retry');
+      pause = undefined;
+      const { data: after } = await api('GET', path, owner);
+      assert.deepEqual(after.expenses, before.expenses, scenario.name);
+      assert.deepEqual(after.repayments, before.repayments, scenario.name);
+      assert.deepEqual(after.balances, before.balances, scenario.name);
+      assert.deepEqual(await schedule(), beforeSchedule, scenario.name);
+      assert.deepEqual(await notifications(), beforeNotifications, scenario.name);
+
+      // Rejoining restores the same member's ability to perform the operation.
+      const { data: freshInvite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+      await api('POST', '/join', { ...member, body: freshInvite });
+      if (scenario.name === 'comment' || scenario.name === 'mention') {
+        const user = scenario.name === 'comment' ? member : owner;
+        const recipient = scenario.name === 'comment' ? owner : member;
+        const recorded = await api('POST', expensePath + '/comments', {
+          ...user, body: { ...comment, mentions: [recipient.id] }, status: 201
+        });
+        assert.deepEqual(recorded.data.mentions, [recipient.id]);
+        const inbox = (await api('GET', '/notifications', recipient)).data;
+        assert.equal(inbox.filter(entry => entry.expenseId === expense.id).length, 1);
+      } else if (scenario.name === 'recurring') {
+        const run = await api('POST', path + '/recurring/run', { ...member, body: through });
+        assert.equal(run.data.added, 1);
+        assert.equal((await api('POST', path + '/recurring/run', { ...member, body: through })).data.added, 0);
+      } else {
+        await api('DELETE', scenario.name === 'expense' ? expensePath : paymentPath, member);
+        const { data: changed } = await api('GET', path, owner);
+        assert.equal(scenario.name === 'expense' ? changed.expenses.length : changed.repayments.length, 0);
+      }
+    }
+  } finally {
+    await site.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('integration:fairshare-sites-runtime withholds ledger snapshots after concurrent revocation', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'fairshare-read-races-'));
+  let pause: { attempts: number; reached: () => void; resume: Promise<void> } | undefined;
+  const site = await sitesRuntime(directory, { async beforeRead(sql: string) {
+    const gate = pause;
+    if (!gate || !sql.startsWith('SELECT a.id, a.name, m.role, m.active FROM memberships')) return;
+    if (++gate.attempts === 1) {
+      gate.reached();
+      await gate.resume;
+    }
+  } });
+
+  try {
+    const { api, register } = site;
+    const [owner, member] = await Promise.all([register(identity('Owner')), register(identity('Member'))]);
+    for (const suffix of ['', '/report', '/expenses.csv']) {
+      const { data: group } = await api('POST', '/groups', { ...owner, body: { name: 'Private ledger' }, status: 201 });
+      const path = '/groups/' + group.id;
+      const { data: invite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+      await api('POST', '/join', { ...member, body: invite });
+      const reached = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      pause = { attempts: 0, reached: reached.resolve, resume: resume.promise };
+      const pending = api('GET', path + suffix, { ...member, status: 403 });
+      const title = 'Expense added after access was revoked';
+      try {
+        await Promise.race([reached.promise, pending]);
+        await api('DELETE', path + '/members/' + member.id, owner);
+        await api('POST', path + '/expenses', { ...owner, status: 201, body: {
+          title, date: '2024-03-01', total: 600, mode: 'equal',
+          payers: [{ user: owner.id, amount: 600 }],
+          participants: [{ user: owner.id, amount: 0 }]
+        } });
+      } finally {
+        resume.resolve();
+        const refused = await pending;
+        assert.deepEqual(refused.data, { error: 'Join this group to view its expenses.' });
+        assert.equal(refused.headers.get('content-disposition'), null);
+      }
+      assert.equal(pause.attempts, 1, suffix || 'ledger');
+      pause = undefined;
+      const available = await api('GET', path + suffix, owner);
+      assert.match(JSON.stringify(available.data), /Expense added after access was revoked/);
+    }
+  } finally {
+    await site.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('integration:fairshare-sites-runtime withholds history, receipt bytes, payment details and import preview after revocation', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'fairshare-private-read-races-'));
+  let pause: { prefix: string; reached: () => void; resume: Promise<void> } | undefined;
+  async function intercept(prefix: string) {
+    const gate = pause;
+    if (!gate || !prefix.startsWith(gate.prefix)) return;
+    gate.reached();
+    await gate.resume;
+  }
+  const site = await sitesRuntime(directory, {
+    beforeRead: intercept,
+    beforeReceiptRead: () => intercept('R2')
+  });
+  try {
+    const { api, register } = site;
+    const [owner, member] = await Promise.all([
+      register(identity('Owner'), { name: 'Owner', upiId: 'owner@upi', phone: '+12025550101' }),
+      register(identity('Member'))
+    ]);
+    for (const route of ['group history', 'expense history', 'creator receipt', 'attached receipt', 'payment', 'import preview']) {
+      await t.test(route, async () => {
+        const { data: group } = await api('POST', '/groups', { ...owner, status: 201, body: { name: route } });
+        const path = '/groups/' + group.id;
+        const { data: invite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+        await api('POST', '/join', { ...member, body: invite });
+        const bytes = await readFile('tests/fixtures/market-receipt.png');
+        const receiptCreator = route === 'creator receipt' ? member : owner;
+        const { data: receipt } = await api('POST', path + '/receipts', {
+          ...receiptCreator, status: 201, body: { mime: 'image/png', image: bytes.toString('base64') }
+        });
+        const draft = {
+          title: 'Before removal', date: '2024-03-01', total: 600, mode: 'equal',
+          receiptId: route === 'creator receipt' ? null : receipt.id,
+          payers: [{ user: receiptCreator.id, amount: 600 }],
+          participants: [{ user: receiptCreator.id, amount: 0 }]
+        };
+        const { data: expense } = await api('POST', path + '/expenses', { ...receiptCreator, status: 201, body: draft });
+        const expensePath = path + '/expenses/' + expense.id;
+        const payment = route === 'payment';
+        const history = route.endsWith('history');
+        const preview = route === 'import preview';
+        const endpoint = payment ? path + '/upi-instructions' : preview ? path + '/imports/preview'
+          : route === 'group history' ? path + '/history' : history ? expensePath + '/history' : path + '/receipts/' + receipt.id;
+        const body = payment ? { to: owner.id, amount: 100, currency: 'INR' }
+          : preview ? { csv: (await api('GET', path + '/expenses.csv', owner)).data } : undefined;
+        const method = payment || preview ? 'POST' : 'GET';
+        await api(method, endpoint, { ...member, body });
+        const reached = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        pause = { prefix: payment ? 'SELECT a.name, a.upi_id' : history ? 'SELECT h.revision'
+          : preview ? 'SELECT m.account_id AS id, a.name, m.active' : 'R2',
+          reached: reached.resolve, resume: resume.promise };
+        const pending = api(method, endpoint, { ...member, body, status: 403 });
+        try {
+          await Promise.race([reached.promise, pending]);
+          await api('DELETE', path + '/members/' + member.id, owner);
+          if (history) await api('PATCH', expensePath, { ...owner, body: {
+            ...draft, title: 'Private revision after removal', revision: expense.revision
+          } });
+        } finally {
+          pause = undefined;
+          resume.resolve();
+          const denied = await pending;
+          assert.deepEqual(denied.data, { error: 'Join this group to view its expenses.' });
+        }
+        if (history) {
+          assert.match(JSON.stringify((await api('GET', endpoint, owner)).data), /Private revision after removal/);
+        }
+      });
+    }
+  } finally {
+    await site.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('integration:fairshare-sites-runtime uses the new default currency when a financial write retries', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'fairshare-currency-retries-'));
+  let pause: { prefix: string; attempts: number; reached: () => void; resume: Promise<void> } | undefined;
+  const site = await sitesRuntime(directory, { async beforeBatch(queries: string[]) {
+    const gate = pause;
+    if (gate && queries.some(sql => sql?.startsWith(gate.prefix)) && ++gate.attempts === 1) {
+      gate.reached();
+      await gate.resume;
+    }
+  } });
+
+  try {
+    const { api, register } = site;
+    const [owner, member] = await Promise.all([register(identity('Owner')), register(identity('Member'))]);
+    for (const kind of ['expenses', 'repayments']) {
+      await t.test(kind, async () => {
+        const { data: group } = await api('POST', '/groups', { ...owner, status: 201, body: { name: kind } });
+        const path = '/groups/' + group.id;
+        const { data: invite } = await api('POST', path + '/invites', { ...owner, body: {}, status: 201 });
+        await api('POST', '/join', { ...member, body: invite });
+        const body = kind === 'expenses' ? {
+          title: 'Shared lunch', date: '2024-03-01', total: 600, mode: 'equal',
+          payers: [{ user: owner.id, amount: 600 }],
+          participants: [owner, member].map(person => ({ user: person.id, amount: 0 }))
+        } : { from: owner.id, to: member.id, amount: 100, date: '2024-03-02' };
+        const reached = Promise.withResolvers<void>();
+        const resume = Promise.withResolvers<void>();
+        pause = { prefix: 'INSERT INTO ' + kind, attempts: 0, reached: reached.resolve, resume: resume.promise };
+        const key = randomUUID();
+        const pending = api('POST', path + '/' + kind, { ...owner, body, key, status: 201 });
+        try {
+          await Promise.race([reached.promise, pending]);
+          await api('PATCH', path, { ...owner, body: { name: kind, currency: 'USD' } });
+        } finally {
+          resume.resolve();
+        }
+        const recorded = await pending;
+        assert.equal(pause.attempts, 2);
+        pause = undefined;
+        assert.equal(recorded.data.currency, 'USD');
+        const replay = await api('POST', path + '/' + kind, { ...owner, body, key, status: 201 });
+        assert.deepEqual(replay.data, recorded.data);
+        const { data: ledger } = await api('GET', path, member);
+        assert.deepEqual(ledger[kind].map(entry => [entry.id, entry.currency]), [[recorded.data.id, 'USD']]);
+      });
+    }
+  } finally {
+    await site.close();
+    await rm(directory, { recursive: true, force: true });
   }
 });

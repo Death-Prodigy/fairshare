@@ -30,8 +30,22 @@ function cookie(req: Request, name: string) {
   return value && tokenPattern.test(value) ? value : '';
 }
 
+const returnOrigin = 'https://fairshare.invalid';
+
 function path(value: unknown) {
-  return typeof value === 'string' && /^\/(?!\/)[\w/-]*(?:\?[^\\\r\n]*)?$/.test(value) ? value : '/';
+  const returnPath = /^\/(?!\/)[\w/-]*(?:\?[^#\\\r\n]*)?(?:#expense-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?$/i;
+  if (typeof value !== 'string' || !returnPath.test(value)) return '/';
+  const destination = new URL(value, returnOrigin);
+  // The normalized pathname will be emitted as a relative Location header.
+  if (destination.origin !== returnOrigin || destination.pathname.startsWith('//')
+    || destination.pathname !== value.split(/[?#]/, 1)[0]) return '/';
+  return destination.pathname + destination.search + destination.hash;
+}
+
+function retrySignIn(res: Response, returnPath: unknown, reason: 'canceled' | 'failed' = 'failed') {
+  const destination = new URL(path(returnPath), returnOrigin);
+  destination.searchParams.set('sign-in', reason);
+  res.redirect(303, destination.pathname + destination.search + destination.hash);
 }
 
 function credentials(settings: GoogleSettings) {
@@ -66,17 +80,21 @@ export function googleRoutes(settings: GoogleSettings) {
     });
 
     router.get('/auth/google/callback', async (req, res) => {
-      const { clientId, clientSecret, callback } = credentials(settings);
-      const { state, code } = req.query;
-      const invalid = () => new RequestError(400, 'Start Google sign-in again from Fairshare.');
-      if (typeof state !== 'string' || typeof code !== 'string' || state !== cookie(req, flowCookie)) throw invalid();
+      const { state, code, error: googleError } = req.query;
+      if (typeof state !== 'string' || !tokenPattern.test(state) || state !== cookie(req, flowCookie)) {
+        return retrySignIn(res, '/');
+      }
       const { rows: [flow] } = await db.query(
         'DELETE FROM oauth_flows WHERE digest = $1 AND expires_at > now() RETURNING nonce, verifier, return_path', [digest(state)]);
-      if (!flow) throw invalid();
       res.clearCookie(flowCookie, cookieOptions);
+      if (!flow) return retrySignIn(res, '/');
+      if (googleError !== undefined || typeof code !== 'string') {
+        return retrySignIn(res, flow.return_path, googleError === 'access_denied' && code === undefined ? 'canceled' : 'failed');
+      }
 
       let identity: z.infer<typeof oauthProfile>;
       try {
+        const { clientId, clientSecret, callback } = credentials(settings);
         const response = await fetch(tokenEndpoint, {
           method: 'POST', body: new URLSearchParams({
             grant_type: 'authorization_code', code, redirect_uri: callback, client_id: clientId,
@@ -84,17 +102,21 @@ export function googleRoutes(settings: GoogleSettings) {
           }),
           signal: AbortSignal.timeout(8000)
         });
-        if (!response.ok) throw invalid();
+        if (!response.ok) return retrySignIn(res, flow.return_path);
         const { id_token } = await response.json() as { id_token: string };
-        const { payload } = await jwtVerify(id_token, jwks, {
+        const verify = () => jwtVerify(id_token, jwks, {
           algorithms: ['RS256'], issuer: [issuer, 'accounts.google.com'], audience: clientId,
           requiredClaims: ['exp', 'iat', 'sub', 'nonce']
         });
+        // Google's key endpoint can fail transiently; one retry keeps the sign-in from being lost.
+        const { payload } = await verify().catch(verify);
         if (payload.nonce !== flow.nonce || (payload.azp !== undefined && payload.azp !== clientId)
-          || (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== clientId)) throw invalid();
+          || (Array.isArray(payload.aud) && payload.aud.length > 1 && payload.azp !== clientId)) {
+          return retrySignIn(res, flow.return_path);
+        }
         identity = oauthProfile.parse(payload);
       } catch {
-        throw invalid();
+        return retrySignIn(res, flow.return_path);
       }
       const { rows: [account] } = await db.query('SELECT id FROM accounts WHERE google_sub = $1', [identity.sub]);
       if (account) {

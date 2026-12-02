@@ -1,0 +1,13 @@
+{
+  "id": "fairshare-privacy-notice",
+  "title": "Read the hosted Fairshare privacy notice before signing in",
+  "target": "any",
+  "required": true,
+  "steps": [
+    {
+      "kind": "command",
+      "run": "node --test e2e/fairshare-privacy-notice.test.mjs",
+      "timeoutSeconds": 90
+    }
+  ]
+}

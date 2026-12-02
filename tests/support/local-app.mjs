@@ -4,6 +4,18 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
+export async function healthy(url, exited = () => false, output = () => '') {
+  const deadline = Date.now() + 15_000;
+  for (let remaining = 15_000; remaining > 0; remaining = deadline - Date.now()) {
+    if (exited()) throw Error(output());
+    const signal = AbortSignal.timeout(Math.min(1000, remaining));
+    if (await fetch(new URL('/healthz', url), { signal }).then(response => response.ok).catch(() => false)) return true;
+    const pause = Math.min(100, deadline - Date.now());
+    if (pause > 0) await setTimeout(pause);
+  }
+  return false;
+}
+
 export async function localApp(directory, { cwd = process.cwd(), env = {} } = {}) {
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
@@ -30,11 +42,7 @@ export async function localApp(directory, { cwd = process.cwd(), env = {} } = {}
     let output = '';
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (child.exitCode !== null || child.signalCode !== null) throw Error(output);
-      if (await fetch(url + '/healthz').then(response => response.ok).catch(() => false)) return;
-      await setTimeout(100);
-    }
+    if (await healthy(url, () => child.exitCode !== null || child.signalCode !== null, () => output)) return;
     await stop();
     throw Error('Fairshare did not become healthy. ' + output);
   }

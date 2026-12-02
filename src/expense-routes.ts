@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Request, Response, Router } from 'express';
-import { write, type Database, type Query } from './database.js';
+import { write, type Query } from './database.js';
 import { z } from 'zod';
 import { expensePayers } from './expense-payers.js';
 import { validateExpenseSplit } from './expense-split.js';
@@ -11,8 +11,10 @@ import { amount, currency, date, id, label, parse, positive } from './request-va
 type ExpenseRouteDependencies = {
   requireMembers: (groupId: string, users: string[], historical: string[], client: Query) => Promise<void>;
   lockGroup: (client: Query, groupId: string) => Promise<void>;
+  groupTransaction: <T>(res: Response, work: (client: Query) => Promise<T>) => Promise<T>;
   retryWrite: <T>(req: Request, res: Response, work: (client: Query) => Promise<T>) => Promise<T>;
   ownedEntry: (table: 'expenses', value: string, res: Response, noun: string) => Promise<string>;
+  defaultCurrency: (client: Query, group: { id: string; currency: string }) => Promise<string>;
 };
 
 const signedAmount = z.number().int().min(-2_147_483_647).max(2_147_483_647);
@@ -29,8 +31,8 @@ const expenseSchema = z.object({
 export const expenseProjection = `id, creator_id AS "creatorId", title, category, date::text, total, mode, revision, currency, conversion_id AS "conversionId",
   payers, participants, allocations, items, tax, tip, discount, receipt_id AS "receiptId"`;
 
-export function registerExpenseRoutes(router: Router, db: Database, {
-  requireMembers, lockGroup, retryWrite, ownedEntry
+export function registerExpenseRoutes(router: Router, {
+  requireMembers, lockGroup, groupTransaction, retryWrite, ownedEntry, defaultCurrency
 }: ExpenseRouteDependencies) {
   async function validateExpense(draft: z.infer<typeof expenseSchema>, groupId: string, user: string, previous: string[], previousReceipt: string | undefined, client: Query, active?: Set<string>) {
     const allocations = validateExpenseSplit(draft);
@@ -69,7 +71,7 @@ export function registerExpenseRoutes(router: Router, db: Database, {
     if (repeat) await lockGroup(client, group.id);
     const values = await validateExpense(draft, group.id, user, [], undefined, client, active);
     const key = randomUUID();
-    const entryCurrency = currency ?? group.currency;
+    const entryCurrency = currency ?? await defaultCurrency(client, group);
     const expense = await write(client,
       `INSERT INTO expenses (group_id, creator_id, title, date, total, mode, payers, participants, allocations,
          items, tax, tip, discount, receipt_id, category, currency, id)
@@ -131,7 +133,8 @@ export function registerExpenseRoutes(router: Router, db: Database, {
   });
 
   router.delete('/groups/:group/expenses/:expense', async (_req, res) => {
-    await db.query('UPDATE expenses SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL', [res.locals.expense]);
+    await groupTransaction(res, client => write(client,
+      'UPDATE expenses SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL', [res.locals.expense]));
     res.json({ status: 'ok' });
   });
 

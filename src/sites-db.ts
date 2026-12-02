@@ -66,11 +66,15 @@ export function sitesDatabase(db: D1): Database {
   async function query<T extends Record<string, unknown>>(sql: string, values: unknown[] = []) {
     const translated = translate(sql);
     const prepared = statement(db, translated, values);
-    const [result] = /^SELECT\b/i.test(translated)
-      ? [await prepared.all<Record<string, any>>()]
-      : (await commit([prepared])).slice(2);
+    const read = /^SELECT\b/i.test(translated);
+    // Standalone sign-in writes touch only sessions and new or expired OAuth
+    // tokens. Consuming an active profile is staged with its account write.
+    const auth = /^(?:INSERT INTO|DELETE FROM) (?:sessions|oauth_flows|oauth_profiles)\b/i.test(translated);
+    const result = read || auth
+      ? await prepared.all<Record<string, any>>()
+      : (await commit([prepared]))[2];
     const rows = result.results.map(decode) as T[];
-    return { rows, rowCount: /^SELECT\b/i.test(translated) ? rows.length : result.meta.changes };
+    return { rows, rowCount: read ? rows.length : result.meta.changes };
   }
 
   return {
